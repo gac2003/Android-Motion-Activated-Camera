@@ -147,6 +147,7 @@ class RemoteLiveActivity : Activity() {
 
     private fun pauseLive() {
         livePaused = true
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)   // nothing to watch: the screen may go off as usual
         feed.stop()
         stopRtc()
         rtcFailed = true   // no automatic restart while paused
@@ -161,6 +162,7 @@ class RemoteLiveActivity : Activity() {
 
     private fun resumeLive() {
         livePaused = false
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         msgTv.visibility = View.GONE
         rtcFailed = false; rtcRetries = 0; rtcReconnects = 0
         feed.start()

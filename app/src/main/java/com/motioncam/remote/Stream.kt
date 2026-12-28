@@ -44,6 +44,8 @@ object StreamCache {
     class Download(val ctx: Context, val entry: RemoteRepo.Entry, val part: File, val done: File) {
         /** How many bytes of the clip are wanted for now (Long.MAX_VALUE = all of it). Guarded by [lock]. */
         var want = Long.MAX_VALUE
+        /** All of it is needed whatever is on screen (saved to the phone, copied): goes on, and keeps trying, when MotionCam is left. */
+        @Volatile var keep = false
         /** A download thread is at work on it. Guarded by [lock]. */
         @Volatile var running = false
         @Volatile var available = 0L
@@ -72,7 +74,18 @@ object StreamCache {
     fun start(ctx: Context, e: RemoteRepo.Entry): Download {
         val app = ctx.applicationContext
         synchronized(active) {
-            active[key(e)]?.let { if (it.error == null) return it }
+            active[key(e)]?.let { dl ->
+                if (dl.error != null) return@let
+                // stopped part-way when MotionCam was left: carries on as it would have
+                if (dl.size <= 0 || dl.size <= SMALL) need(dl, Long.MAX_VALUE)
+                else synchronized(dl.lock) {
+                    if (!dl.running && !dl.complete && dl.available < INITIAL) {
+                        dl.want = INITIAL; dl.running = true; dl.lastProgress = System.currentTimeMillis()
+                        pool.execute { run(app, dl) }
+                    }
+                }
+                return dl
+            }
             val done = doneFile(app, e)
             val dl = Download(app, e, File(done.path + ".part"), done)
             if (completeFile(app, e) != null) {
@@ -126,6 +139,15 @@ object StreamCache {
         if (e != null) need(start(ctx, e), Long.MAX_VALUE)
     }
 
+    /**
+     * MotionCam was left: clips fetched in advance stop where they are too (unless nearly complete, or needed whole for
+     * something else); they carry on from there when they are wanted again.
+     */
+    fun leave() {
+        watched = null
+        for (dl in active.values) if (!dl.keep) synchronized(dl.lock) { if (!dl.complete) dl.want = dl.available }
+    }
+
     /** Enough for now: as far as wanted, unless the clip is nearly complete anyway. */
     private fun enough(dl: Download): Boolean = synchronized(dl.lock) {
         dl.available >= dl.want && !(dl.size > 0 && dl.available * 10 >= dl.size * 9)
@@ -165,6 +187,8 @@ object StreamCache {
                 } catch (e: Exception) {
                     if (e is com.motioncam.cloud.CloudException && e.kind == com.motioncam.cloud.CloudException.Kind.AUTH) throw e   // retrying won't help
                     if (System.currentTimeMillis() - dl.lastProgress > STALL_MS) throw e
+                    // nobody is watching any more: no point trying again (it starts again when the clip is watched)
+                    if (!dl.keep && !com.motioncam.MotionCamApp.foreground) throw e
                     tries++
                     Thread.sleep(minOf(2_000L * tries, 15_000L))
                 }
@@ -210,6 +234,7 @@ object StreamCache {
         var dl = start(ctx, e)
         var retries = 0
         while (true) {
+            dl.keep = true
             need(dl, Long.MAX_VALUE)   // all of it
             if (cancelled()) throw IOException("cancelled")
             synchronized(dl.lock) { if (!dl.complete && dl.error == null) dl.lock.wait(500) }

@@ -29,6 +29,9 @@ object Diagnostics {
     /** One more of [what] (e.g. "push received"); free when nobody looks. */
     fun count(what: String) { counters.getOrPut(what) { AtomicLong() }.incrementAndGet() }
 
+    /** How many of [what] since MotionCam started. */
+    fun counted(what: String): Long = counters[what]?.get() ?: 0L
+
     fun report(ctx: Context): String {
         val p = Prefs(ctx)
         val b = StringBuilder()
@@ -102,6 +105,12 @@ object Diagnostics {
 
         head("Camera log (newest first, last 25)")
         b.append(Health.text(ctx).lines().filter { it.isNotBlank() }.takeLast(25).reversed().joinToString("\n")).append('\n')
+
+        head("While MotionCam was closed (newest first)")
+        b.append(BatteryLog.text(ctx)).append('\n')
+
+        head("Android's battery count for MotionCam (since the last full charge)")
+        b.append(BatteryLog.android(ctx)).append('\n')
 
         head("Recording (every ${Recorder.EVERY_MIN} min for ${Recorder.HOURS} h, opt-in)")
         b.append(Recorder.text(ctx)).append('\n')

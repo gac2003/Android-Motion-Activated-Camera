@@ -40,7 +40,11 @@ object Alerts {
 
     private val main = Handler(Looper.getMainLooper())
 
+    private var channelsMade = false
+
     fun channels(ctx: Context) {
+        if (channelsMade) return   // once per start: each is a call to Android, and every alert came by here
+        channelsMade = true
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_MOTION, "Motion on a camera", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_CLIP, "New clips", NotificationManager.IMPORTANCE_LOW))
@@ -464,5 +468,8 @@ class AlertActionReceiver : BroadcastReceiver() {
         val cam = i.getStringExtra(Alerts.EXTRA_CAM) ?: return
         Alerts.mute(ctx, cam, i.getIntExtra("min", 60))
         Alerts.cancelAll(ctx, cam)
+        // the cameras stop sending what this phone would drop (they used to learn it only when MotionCam was next opened)
+        val pending = goAsync()
+        Thread { try { Live.alertsChanged(ctx) } catch (_: Exception) {} finally { pending.finish() } }.start()
     }
 }

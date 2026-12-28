@@ -238,6 +238,8 @@ class LiveActivity : Activity() {
                             .setMessage("It signs itself out of the live connection when it next connects.")
                             .setPositiveButton("Remove") { _, _ -> Live.removePhone(ctx, p.id) }.setNegativeButton("Cancel", null).show()
                     }
+                    // the cameras learn it at once: muted ones stop sending, an unmuted one starts again
+                    if (it.itemId in 2..5) Live.publishDevice(ctx, force = true)
                     render(); true
                 }
                 pm.show()

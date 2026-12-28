@@ -81,16 +81,14 @@ object Push {
         try { Live.ref(ctx, "devices/${Device.id(ctx)}/push")?.setValue(LiveNet.seal(ctx, t)) } catch (_: Exception) {}
     }
 
-    /** A new push address while MotionCam is closed (rare): the cameras must learn it, so connect for 10 s to write it. */
+    /** A new push address while MotionCam is closed (rare): the cameras must learn it, so connect just to write it. */
     private fun publishBriefly(ctx: Context) {
-        val t = token(ctx) ?: return
-        if (!Live.enabled(ctx)) return
-        appCtx = ctx.applicationContext
-        try {
-            LiveNet.db(ctx)?.goOnline()
-            Live.ref(ctx, "devices/${Device.id(ctx)}/push")?.setValue(LiveNet.seal(ctx, t))
-        } catch (_: Exception) {}
-        main.removeCallbacks(offlineAgain); main.postDelayed(offlineAgain, 10_000)
+        val app = ctx.applicationContext
+        val t = token(app) ?: return
+        if (!Live.enabled(app)) return
+        fun go() = Live.briefly(app) { Live.ref(app, "devices/${Device.id(app)}/push")?.setValue(LiveNet.seal(app, t)) }
+        // FCM tells us on its own thread (and keeps the phone awake until we return); at app start it's the main thread
+        if (Looper.myLooper() == Looper.getMainLooper()) Thread { go() }.start() else go()
     }
 
     /** Every camera in the network pushes, and this phone can receive: the 15-minute check isn't needed. */
@@ -105,10 +103,6 @@ object Push {
     // ------------------------------------------------------------------ receiving phone: a push arrived
 
     private var appCtx: Context? = null
-    private val offlineAgain = Runnable {
-        val c = appCtx ?: return@Runnable
-        if (!Live.viewerActive && !Live.cameraActive) try { LiveNet.db(c)?.goOffline() } catch (_: Exception) {}
-    }
 
     fun received(ctx: Context, data: Map<String, String>) {
         appCtx = ctx.applicationContext
@@ -131,18 +125,22 @@ object Push {
         if (type == "clip" && com.motioncam.Prefs(ctx).alertPicture) {
             // the picture came with the push (cameras on this version): shown at once, nothing to connect for
             val inline = data["p"]?.let { ClipThumbStore.openInline(ctx, cam, it, data["pp"] == "1") }
-            if (inline != null) com.motioncam.Diagnostics.count("alert pictures in the push")
-            else {
-                main.removeCallbacks(offlineAgain)
-                try { LiveNet.db(ctx)?.goOnline() } catch (_: Exception) {}
-            }
-            val done = java.util.concurrent.CountDownLatch(1)
-            main.post { Alerts.onEvent(ctx, cam, t, d, key, inline) { done.countDown() } }
-            try { done.await(Alerts.PIC_WAIT_MS + 1500, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
-            if (inline == null) { main.removeCallbacks(offlineAgain); main.postDelayed(offlineAgain, 1500) }
+            if (inline != null) com.motioncam.Diagnostics.count("alert pictures in the push") else Live.hold(ctx)
+            try { alertNow(Alerts.PIC_WAIT_MS + 1500) { done -> Alerts.onEvent(ctx, cam, t, d, key, inline, done) } }
+            finally { if (inline == null) Live.letGo(ctx) }   // offline again before this push is over
             return
         }
-        main.post { Alerts.onEvent(ctx, cam, t, d, key) }
+        alertNow(3_000) { done -> Alerts.onEvent(ctx, cam, t, d, key, done = done) }
+    }
+
+    /**
+     * Shows the alert on the main thread and waits for it (at most [maxMs]): the phone is only kept awake until the push
+     * handler returns, so nothing may be left for afterwards (it would wait for the next time something wakes the phone).
+     */
+    private fun alertNow(maxMs: Long, show: (done: () -> Unit) -> Unit) {
+        val shown = java.util.concurrent.CountDownLatch(1)
+        main.post { try { show { shown.countDown() } } catch (_: Exception) { shown.countDown() } }
+        try { shown.await(maxMs, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
     }
 
     // ------------------------------------------------------------------ remote start (a failsafe for a camera that isn't running)
@@ -245,6 +243,23 @@ object Push {
             .put("clip", p.alertClip).put("pic", p.alertPicture)
             .put("hot", p.alertHot).put("power", p.alertCharger).put("mon", p.alertMonitoring)
             .put("mute", JSONObject(Alerts.mutes(ctx)))
+            // quiet hours in which this phone shows none of the pushed alerts (silent ones are still shown, so still sent)
+            .apply { if (p.quietOn && p.quietMode != 0) put("quiet", JSONObject().put("from", p.quietFrom).put("to", p.quietTo).put("tz", java.util.TimeZone.getDefault().id)) }
+    }
+
+    /**
+     * Is it [now] within a viewing phone's quiet hours [q] (minutes of the day in that phone's own time zone)? An unknown
+     * time zone counts as no: better an alert the phone drops itself than one that never comes.
+     */
+    internal fun quiet(q: JSONObject?, now: Long): Boolean {
+        if (q == null) return false
+        val from = q.optInt("from", -1); val to = q.optInt("to", -1)
+        if (from < 0 || to < 0) return false
+        val tz = java.util.TimeZone.getTimeZone(q.optString("tz"))
+        if (tz.id != q.optString("tz")) return false
+        val c = java.util.Calendar.getInstance(tz).apply { timeInMillis = now }
+        val m = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+        return if (from <= to) m in from until to else m >= from || m < to
     }
 
     /** When each phone last got each kind (token|type), and phones whose motion alert still waits for its clip. */
@@ -262,6 +277,7 @@ object Push {
         if (a == null) return true to true   // an older version: everything, as before
         if (!a.optBoolean("on", true)) return false to false
         if ((a.optJSONObject("mute")?.optLong(me) ?: 0L) > now) return false to false
+        if (quiet(a.optJSONObject("quiet"), now)) return false to false   // it would wake up only to drop it
         return when (type) {
             "motion" -> {
                 if (!a.optBoolean("motion", true)) return false to false

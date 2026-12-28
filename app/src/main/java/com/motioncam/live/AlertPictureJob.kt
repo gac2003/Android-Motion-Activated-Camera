@@ -74,18 +74,18 @@ class AlertPictureJob : JobService() {
         val app = applicationContext
         Thread {
             var again = false
+            var online = false
             try {
                 val now = System.currentTimeMillis()
                 val todo = pending(app)
                 val keep = JSONArray()
-                var online = false
                 for (i in 0 until todo.length()) {
                     val it = todo.optJSONObject(i) ?: continue
                     val cam = it.optString("c"); val name = it.optString("n")
                     val tries = it.optInt("tries") + 1
                     if (stopped) { keep.put(it); continue }
                     if (now - it.optLong("at") >= KEEP_MS || !shown(app, name)) continue   // too old, or not shown any more
-                    if (!online) { online = true; try { LiveNet.db(app)?.goOnline() } catch (_: Exception) {} }
+                    if (!online) { online = true; Live.hold(app) }
                     val reached = java.util.concurrent.atomic.AtomicBoolean(false)
                     val pic = try { ClipThumbStore.get(app, cam, name, Alerts.PIC_WAIT_MS, forAlert = true, reached = reached) } catch (_: Exception) { null }
                     if (pic != null) main.post { Alerts.attachPicture(app, cam, name, pic) }
@@ -94,10 +94,8 @@ class AlertPictureJob : JobService() {
                 }
                 save(app, keep)
                 again = keep.length() > 0
-                if (online) main.postDelayed({
-                    if (!Live.viewerActive && !Live.cameraActive) try { LiveNet.db(app)?.goOffline() } catch (_: Exception) {}
-                }, 1500)
             } catch (_: Exception) {}
+            if (online) Live.letGo(app)   // before the job ends: afterwards the phone may sleep, still connected
             try { jobFinished(params, again) } catch (_: Exception) {}
         }.start()
         return true

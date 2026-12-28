@@ -60,7 +60,9 @@ object LiveNet {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("live", Context.MODE_PRIVATE)
     fun mode(ctx: Context): String? = sp(ctx).getString("mode", null)
     fun account(ctx: Context): String? = sp(ctx).getString("account", null)
-    private fun code(ctx: Context): String? = SecretStore.get(ctx, "live.code")
+    /** Kept in memory: every path in the database needs it, and reading it asks the phone's secure chip each time. */
+    @Volatile private var codeCache: String? = null
+    private fun code(ctx: Context): String? = codeCache ?: SecretStore.get(ctx, "live.code")?.also { codeCache = it }
     /** The network code, to show it again to add more phones (code mode). */
     fun shownCode(ctx: Context): String? = if (mode(ctx) == MODE_CODE) code(ctx) else null
 
@@ -113,7 +115,7 @@ object LiveNet {
                     auth.signInWithCredential(GoogleAuthProvider.getCredential(g.idToken, null))
                         .addOnSuccessListener {
                             sp(a).edit().putString("mode", MODE_GOOGLE).putString("account", g.id).apply()
-                            SecretStore.put(a, "live.code", null)
+                            SecretStore.put(a, "live.code", null); codeCache = null
                             done(null)
                         }
                         .addOnFailureListener { e -> done(e.message ?: "Sign-in failed") }
@@ -131,7 +133,7 @@ object LiveNet {
         val auth = auth(ctx) ?: return "Connecting your phones is not set up in this build"
         return try {
             if (auth.currentUser == null) Tasks.await(auth.signInAnonymously(), 30, TimeUnit.SECONDS)
-            SecretStore.put(ctx, "live.code", c)
+            SecretStore.put(ctx, "live.code", c); codeCache = null
             sp(ctx).edit().putString("mode", MODE_CODE).putString("account", null).apply()
             keyCache = null
             null
@@ -141,7 +143,7 @@ object LiveNet {
     fun signOut(ctx: Context) {
         try { auth(ctx)?.signOut() } catch (_: Exception) {}
         sp(ctx).edit().remove("mode").remove("account").apply()
-        SecretStore.put(ctx, "live.code", null)
+        SecretStore.put(ctx, "live.code", null); codeCache = null
         keyCache = null
     }
 

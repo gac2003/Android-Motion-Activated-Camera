@@ -257,6 +257,11 @@ object CloudSync {
         }
     }
 
+    /** This phone records, or has uploaded (or is uploading) clips to [k]: what happens in that folder concerns it. */
+    fun hasOwn(ctx: Context, k: Dest): Boolean = recordsHere(ctx) || synchronized(lock) {
+        load(ctx); index!!.any { it.kind == k } || jobs!!.any { it.kind == k }
+    }
+
     /** [reconcile] for every set-up destination, in the background. */
     fun reconcileAsync(ctx: Context) {
         val app = ctx.applicationContext

@@ -83,18 +83,57 @@ object Live {
             if (presenceFor != null) {
                 try { ref(app, "devices/${Device.id(app)}")?.updateChildren(mapOf("online" to false, "seen" to ServerValue.TIMESTAMP)) } catch (_: Exception) {}
                 stopListening(app)
-                try { db?.goOffline() } catch (_: Exception) {}
+                if (holds == 0) { try { db?.goOffline() } catch (_: Exception) {}; com.motioncam.BatteryLog.connected(false) }
                 presenceFor = null
             }
             return
         }
         try { db?.goOnline() } catch (_: Exception) {}
+        com.motioncam.BatteryLog.connected(true)
         val root = LiveNet.root(app)
         if (!announce(app)) return
         presenceFor = root
         Push.publish(app)
         startListening(app)
         if (viewing()) watchKnown(app) else unwatchCameras(app)
+    }
+
+    // ------------------------------------------------------------------ connected for a moment only (MotionCam closed)
+
+    private var holds = 0
+
+    /** Connects for one read or write while MotionCam is closed; [letGo] disconnects again (always call it, in a finally). */
+    @Synchronized
+    fun hold(ctx: Context) {
+        holds++
+        try { LiveNet.db(ctx)?.goOnline() } catch (_: Exception) {}
+        com.motioncam.BatteryLog.connected(true)
+    }
+
+    /**
+     * Done with [hold]: offline again at once, unless MotionCam is using the connection. Never by a timer: Android's
+     * timers stand still while the phone sleeps, and an open connection wakes it for everything the cameras send.
+     */
+    @Synchronized
+    fun letGo(ctx: Context) {
+        holds = (holds - 1).coerceAtLeast(0)
+        if (holds > 0 || presenceFor != null || viewerActive || cameraActive) return
+        try { LiveNet.db(ctx)?.goOffline() } catch (_: Exception) {}
+        com.motioncam.BatteryLog.connected(false)
+    }
+
+    /**
+     * One write while MotionCam is closed: connects, waits until the server has it (at most [maxMs]) and disconnects.
+     * Blocking; not on the main thread. The phone is kept awake meanwhile, so it can't fall asleep connected.
+     */
+    fun briefly(ctx: Context, maxMs: Long = 8_000, write: () -> com.google.android.gms.tasks.Task<*>?) {
+        val app = ctx.applicationContext
+        com.motioncam.MotionCamApp.awake(app, maxMs + 2_000) {
+            hold(app)
+            try {
+                write()?.let { com.google.android.gms.tasks.Tasks.await(it, maxMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            } catch (_: Exception) {} finally { letGo(app) }
+        }
     }
 
     /** Follows the camera phones already known (after camera duty ended). */
@@ -142,8 +181,8 @@ object Live {
         if (cameraActive) try { CameraLink.publishStatus(ctx) } catch (_: Exception) {}
     }
 
-    private fun deviceInfo(ctx: Context): JSONObject = JSONObject()
-        .put("name", Device.name(ctx)).put("camera", cameraActive).put("viewer", viewerActive)
+    private fun deviceInfo(ctx: Context, viewer: Boolean = viewerActive): JSONObject = JSONObject()
+        .put("name", Device.name(ctx)).put("camera", cameraActive).put("viewer", viewer)
         .put("canCamera", Prefs(ctx).liveCamera)
         .put("pushes", Push.canSend)
         .put("remoteStart", Push.remoteStartReady(ctx))
@@ -174,6 +213,19 @@ object Live {
         if (!force && now - lastDevicePublish < 60_000L) return
         lastDevicePublish = now
         try { ref(ctx, "devices/${Device.id(ctx)}")?.updateChildren(mapOf("d" to LiveNet.seal(ctx, deviceInfo(ctx).toString()), "seen" to ServerValue.TIMESTAMP)) } catch (_: Exception) {}
+    }
+
+    /**
+     * This phone's alert settings changed (a camera muted, also from its notification): the cameras learn it now, so
+     * they stop waking this phone with alerts it would throw away. Connects for a moment when MotionCam is closed.
+     */
+    fun alertsChanged(ctx: Context) {
+        val app = ctx.applicationContext
+        if (!enabled(app)) return
+        if (presenceFor != null) { publishDevice(app, force = true); return }
+        briefly(app) {
+            ref(app, "devices/${Device.id(app)}")?.updateChildren(mapOf("d" to LiveNet.seal(app, deviceInfo(app, viewer = true).toString())))
+        }
     }
 
     // ------------------------------------------------------------------ what other phones see (state for screens + alerts)
@@ -221,7 +273,15 @@ object Live {
         }.also { LiveNet.db(ctx)?.getReference(".info/serverTimeOffset")?.addValueEventListener(it) }
         wasConnected = true   // just announced
         connListener = object : ValueEventListener {
-            override fun onDataChange(s: DataSnapshot) { val c = s.value == true; main.post { onConnection(ctx, c) } }
+            // "not connected yet" while connecting isn't a dropped connection (it was counted as one, and this phone
+            // announced itself twice each time MotionCam opened; every phone reads the whole phone list for each)
+            private var up = false
+            override fun onDataChange(s: DataSnapshot) {
+                val c = s.value == true
+                if (!c && !up) return
+                up = true
+                main.post { onConnection(ctx, c) }
+            }
             override fun onCancelled(e: DatabaseError) {}
         }.also { LiveNet.db(ctx)?.getReference(".info/connected")?.addValueEventListener(it) }
         devListener = object : ValueEventListener {
@@ -417,6 +477,9 @@ object Live {
             Thread { try { work() } catch (_: Exception) {} }.start()
         } else if (refreshQueued.add(key)) main.postDelayed({
             refreshQueued.remove(key)
+            // left meanwhile: nothing to refresh for (this used to run in the background, up to a minute later or when
+            // the next push woke MotionCam); connecting again brings the signal again, and it is refreshed then
+            if (!connected()) return@postDelayed
             lastRefresh[key] = System.currentTimeMillis()
             Thread { try { work() } catch (_: Exception) {} }.start()
         }, wait)
@@ -425,22 +488,34 @@ object Live {
     private fun onNudge(ctx: Context, s: DataSnapshot) {
         val key = s.key ?: return
         if (s.child("by").value == Device.id(ctx)) return
+        // only connected to look for missed alerts: no folder reads with nobody looking (the signal comes again when opened)
+        if (bgCheck && !com.motioncam.MotionCamApp.foreground && !cameraActive) return
         val what = s.child("what").value as? String ?: ""
+        // when it changed (this phone's clock): every folder's last signal arrives again each time MotionCam connects, and
+        // a folder read since then has nothing new (each read lists the whole folder, its tags, marks and collections).
+        // 30 s to spare: a listing takes a while, and only what was there when it started is in it
+        val at = ((s.child("at").value as? Number)?.toLong() ?: Long.MAX_VALUE).let { if (it == Long.MAX_VALUE) it else it - serverOffset + 30_000L }
         // a phone viewing this folder: refresh what changed right away instead of on the next timer
         for (src in com.motioncam.remote.RemoteSources.all(ctx)) {
             if (folderKey(src.kind, src.folderId) != key) continue
+            // (the protection badges are only in memory: the first time after MotionCam started, read everything once)
+            if (com.motioncam.cloud.MarkSync.cached(com.motioncam.cloud.MarkSync.remoteKey(src.id)) != null) {
+                if (what == "clips") { if (src.lastRefresh > at) continue }
+                else if (com.motioncam.remote.SharedSync.state(ctx, src.id).let { it.lastError == null && it.lastSync > at }) continue
+            }
             // new or deleted clips (a busy camera says so every 10 s): the folder is listed and its collections, marks
             // and tags are read at most once a minute; a change to collections / marks / tags themselves syncs at once
-            if (what == "clips") refreshSoon(ctx, "r:" + src.id) {
-                com.motioncam.remote.SharedSync.schedule(ctx, src.id, 0)
-                com.motioncam.remote.RemoteRepo.refresh(ctx, src)
-            } else com.motioncam.remote.SharedSync.schedule(ctx, src.id, 0)
+            // (the listing itself then syncs collections, tags and marks: they used to be read twice)
+            if (what == "clips") refreshSoon(ctx, "r:" + src.id) { com.motioncam.remote.RemoteRepo.refresh(ctx, src) }
+            else com.motioncam.remote.SharedSync.schedule(ctx, src.id, 0)
         }
         // the camera phone itself: protections / collections affect its clean-up
         for (k in com.motioncam.cloud.Dest.all(ctx)) {
             val f = CloudConfig(ctx, k).folderId ?: continue
             if (folderKey(k.kind, f) != key) continue
             if (what == "settings") { com.motioncam.cloud.SharedFolderSettings.changedElsewhere(ctx, k); continue }
+            // a phone that only watches has no uploads of its own to compare: the folder was read above already
+            if (!com.motioncam.cloud.CloudSync.hasOwn(ctx, k)) continue
             // clips deleted from the cloud on another phone: forget them as "backed up" so they can be uploaded again
             if (what == "clips") refreshSoon(ctx, "c:" + k.key) {
                 com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.backupKey(k))

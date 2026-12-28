@@ -57,6 +57,14 @@ class OpenClipActivity : Activity() {
         resolve()
     }
 
+    /** What to do when the screen comes back (the next look for the clip), while it isn't shown. */
+    private var resumeLook: (() -> Unit)? = null
+    private var shown = false
+
+    override fun onStart() { super.onStart(); shown = true; resumeLook?.let { resumeLook = null; it() } }
+    /** Locked, or in another app: no more looking (each look reads the whole folder), until this screen is back. */
+    override fun onStop() { shown = false; super.onStop() }
+
     override fun onDestroy() { stopped = true; ui.removeCallbacksAndMessages(null); super.onDestroy() }
 
     /** Leaving (Back, ‹) cancels the search at once: the clip never opens after you've left this screen. */
@@ -155,12 +163,13 @@ class OpenClipActivity : Activity() {
         }
         fun attempt() {
             if (stopped) return
+            if (!shown) { resumeLook = { waitingSince = System.currentTimeMillis(); attempt() }; return }
             Thread {
                 val found = try { RemoteRepo.refresh(this, src).any { it.name == name } } catch (e: Exception) { null }
                 runOnUiThread {
                     if (stopped) return@runOnUiThread
                     tries++
-                    if (found == true) { play(); return@runOnUiThread }
+                    if (found == true) { if (shown) play() else resumeLook = { play() }; return@runOnUiThread }
                     if (!decided && found == false) {
                         decided = true
                         // deleted by this phone?

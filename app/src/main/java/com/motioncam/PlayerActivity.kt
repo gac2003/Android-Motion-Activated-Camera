@@ -316,9 +316,35 @@ class PlayerActivity : Activity() {
         super.onPause()
     }
 
-    override fun onDestroy() {
+    /** Where to continue when the screen comes back (clip, position); the players are closed meanwhile. */
+    private var parked: Pair<Int, Int>? = null
+    private var visible = false
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        parked?.let { pendingStart = it; parked = null }
+        maybeBegin()
+    }
+
+    /**
+     * Not on screen any more (Home, another app, the phone locked): the players are closed, not just paused. A paused
+     * player keeps its video decoder, and for a clip from the cloud it goes on reading ahead and keeping its connection
+     * alive for as long as it exists. The same clip and position are loaded again when the screen comes back.
+     */
+    override fun onStop() {
+        visible = false
+        if (!::strip.isInitialized) { super.onStop(); return }   // closed before it was built
+        ui.removeCallbacks(previewSwitch)
+        if (pendingStart == null && cur.index in clips.indices)
+            parked = cur.index to (if (holdMs >= 0) holdMs.toInt() else curPos()).coerceIn(0, lastFrameMs(cur.index))
         a.release(); b.release()
-        strip.release()
+        strip.park()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (::strip.isInitialized) { a.release(); b.release(); strip.release() }
         super.onDestroy()
     }
 
@@ -326,13 +352,15 @@ class PlayerActivity : Activity() {
 
     private fun maybeBegin() {
         val p = pendingStart ?: return
-        if (a.surface == null || b.surface == null || clips.isEmpty()) return
+        if (!visible || a.surface == null || b.surface == null || clips.isEmpty()) return
         pendingStart = null
         startAt(p.first, p.second)
     }
 
     private fun startAt(index: Int, offsetMs: Int) {
         if (index !in clips.indices) return
+        parked = null
+        if (!visible) { pendingStart = index to offsetMs; return }   // loaded when the screen is back
         stepPos = -1
         a.release(); b.release()
         cur = a; nxt = b

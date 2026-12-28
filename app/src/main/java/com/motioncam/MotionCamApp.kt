@@ -2,9 +2,11 @@ package com.motioncam
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import com.motioncam.live.Live
 import com.motioncam.live.LiveService
 
@@ -13,6 +15,27 @@ class MotionCamApp : Application() {
     companion object {
         /** A MotionCam screen is open (started). */
         @Volatile var foreground = false
+
+        /**
+         * Keeps the phone awake for a short piece of work that must finish (at most [maxMs]; Android ends it by itself
+         * then): disconnecting, or one small write. Without it the phone can fall asleep half-way, still connected.
+         */
+        fun awake(ctx: Context, maxMs: Long, work: () -> Unit) {
+            val lock = lock(ctx, maxMs)
+            try { work() } finally { unlock(lock) }
+        }
+
+        private fun lock(ctx: Context, maxMs: Long): PowerManager.WakeLock? = try {
+            ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motioncam:finish")
+                .apply { setReferenceCounted(false); acquire(maxMs) }
+        } catch (_: Exception) { null }
+
+        private fun unlock(l: PowerManager.WakeLock?) { try { if (l?.isHeld == true) l.release() } catch (_: Exception) {} }
+
+        /** Switching to another app for a moment keeps the connection this long. */
+        private const val SWITCH_MS = 5_000L
+        /** The screen went off: only long enough for what was just sent (a setting, "stopped watching") to get out. */
+        private const val SCREEN_OFF_MS = 1_500L
     }
     private var started = 0
     private val ui = Handler(Looper.getMainLooper())
@@ -26,10 +49,31 @@ class MotionCamApp : Application() {
             Health.log(this, "Android is low on memory (level $level)")
         }
     }
+    private var leaving: PowerManager.WakeLock? = null
     private val idle = Runnable {
         if (started == 0 && !LiveService.running) { Live.viewerActive = false; Live.refresh(this) }
         // in the background while monitoring: camera duty (Stay connected stops following the other cameras)
         else if (started == 0 && CameraService.watching) { Live.cameraDuty = true; Live.refresh(this) }
+        if (started == 0) {
+            try { com.motioncam.remote.StreamCache.leave() } catch (_: Exception) {}   // clips fetched in advance: not any more
+            BatteryLog.left(this)
+        }
+        // the disconnect goes out on the connection's own thread
+        ui.postDelayed({ if (started == 0) { unlock(leaving); leaving = null } }, 500)
+    }
+
+    /**
+     * The last MotionCam screen closed, or the phone was locked with one open: disconnect soon, while the phone is still
+     * awake. Android's timers stand still while the phone sleeps, so the 20 s it used to wait here could take far longer
+     * after locking the phone, and all that time the open connection woke it for everything the cameras sent (which also makes
+     * them send more: they report every minute instead of every five while a phone is connected).
+     */
+    private fun left() {
+        ui.removeCallbacks(idle)
+        val screenOn = try { getSystemService(PowerManager::class.java).isInteractive } catch (_: Exception) { true }
+        val wait = if (screenOn) SWITCH_MS else SCREEN_OFF_MS
+        unlock(leaving); leaving = lock(this, wait + 3_000)
+        ui.postDelayed(idle, wait)
     }
 
     override fun onCreate() {
@@ -48,7 +92,9 @@ class MotionCamApp : Application() {
                 started++
                 foreground = true
                 ui.removeCallbacks(idle)
+                unlock(leaving); leaving = null
                 if (started == 1) {
+                    BatteryLog.back(this@MotionCamApp)
                     Live.viewerActive = true
                     try { Live.refresh(this@MotionCamApp) } catch (_: Exception) {}
                     if (Prefs(a).liveOn && Prefs(a).liveStay) LiveService.start(a)
@@ -58,7 +104,7 @@ class MotionCamApp : Application() {
             override fun onActivityStopped(a: Activity) {
                 started = (started - 1).coerceAtLeast(0)
                 foreground = started > 0
-                if (started == 0) ui.postDelayed(idle, 20_000)   // brief app switches keep the connection
+                if (started == 0) left()
             }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivityResumed(a: Activity) {

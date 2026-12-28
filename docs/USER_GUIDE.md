@@ -209,6 +209,9 @@ Turn the phone sideways and every screen uses the width (portrait stays the same
   peephole with ZONES; raise *Motion must last at least* (e.g. 500 ms) to ignore flashes.
 * **A phone you watch from** doesn't keep a camera running: camera mode lets go of the camera as soon as you leave it,
   and *Standby* (reachable to be started from another phone) is only kept on a phone that monitored in the last week.
+* **Battery use** (Settings › About & help › Diagnostics): *While MotionCam was closed* lists each stretch with its
+  processor time, data, pushes and how long the live connection was open (normally a few seconds), and *Android's battery
+  count* shows the phone's own numbers, including what its "background" time is made of.
 * **If Android stops MotionCam** on a camera (to free memory, a battery manager, a crash), it restarts and resumes
   monitoring when Android allows it. When it doesn't, the camera phone shows a *Monitoring stopped unexpectedly*
   notification (tap to resume), your other phones get an alert, and opening camera mode resumes it. **Settings →

@@ -82,6 +82,12 @@ class ThumbLoader(private val ctx: Context, private val onLoaded: () -> Unit) {
     }
 
     fun close() { running = false; worker.interrupt() }
+
+    /** Not on screen: drops what was asked for and closes the clip it reads frames from (opened again when needed). */
+    fun park() {
+        synchronized(queued) { queue.clear(); queued.clear() }
+        queue.addLast(Pair("park") { try { retriever?.release() } catch (_: Exception) {}; retriever = null; retrieverFor = -1L; null })
+    }
 }
 
 /**
@@ -368,4 +374,6 @@ class FilmstripView(ctx: Context) : View(ctx) {
     }
 
     fun release() = thumbs.close()
+    /** The screen was left; [release] is final, this isn't. */
+    fun park() = thumbs.park()
 }

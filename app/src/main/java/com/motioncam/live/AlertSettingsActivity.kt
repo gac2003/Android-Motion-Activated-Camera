@@ -125,6 +125,13 @@ class AlertSettingsActivity : Activity() {
         }
         if (p.alertMotion) f.note("More motion within that time updates the same alert silently (\"3 times since 1:32\"). " +
             "The camera counts motion with gaps under 5 s as one motion, so 1 s means an alert for every separate motion.")
+        if (p.alertMotion) {
+            val steps = listOf(0, 5, 10, 15, 30, 45, 60, 120, 240)
+            val cur = steps.indices.minByOrNull { Math.abs(steps[it] - p.alertRingMin) } ?: 0
+            f.slider("After one rings, repeats are silent for", 0, steps.size - 1, cur, { i -> steps[i].let { if (it == 0) "off: each rings" else if (it < 60) "$it min" else "${it / 60} h" } }) { p.alertRingMin = steps[it] }
+            f.note("The first alert comes at once. More motion on that camera within this time arrives silently, once its clip is saved, " +
+                "with the picture already in it. That wakes this phone once for each, not twice, so it saves battery.")
+        }
         f.toggle("New clip saved (silent)", p.alertClip) { p.alertClip = it }
         f.toggle("Show a picture of the clip", p.alertPicture) { p.alertPicture = it }
         f.note("Once the clip is saved, its alert shows a small picture from it. Turn off to keep alerts to text, e.g. if " +
@@ -152,13 +159,14 @@ class AlertSettingsActivity : Activity() {
             }, f.chip("To ${hm(p.quietTo)}") {
                 TimePickerDialog(this, { _, h, m -> p.quietTo = h * 60 + m; render() }, p.quietTo / 60, p.quietTo % 60, p.use24h).show()
             })
+            f.note("Silent alerts don't wake this phone during quiet hours: they are there when you next pick it up.")
             f.choice("During quiet hours", listOf("Alerts arrive silently", "Only \"camera offline\" alerts (silently)", "No alerts"), p.quietMode) { p.quietMode = it }
         }
 
         f.title("Sound, vibration, pop-up")
         f.note("Set these per alert type in Android's settings (e.g. motion with sound, battery silent):")
         for ((ch, label) in listOf(Alerts.CH_MOTION to "Motion", Alerts.CH_STATUS to "Battery, heat, monitoring", Alerts.CH_CONN to "Offline / online",
-            Alerts.CH_CLIP to "New clips", Alerts.CH_SYNC to "Sync", Alerts.CH_QUIET to "Quiet hours")) {
+            Alerts.CH_CLIP to "New clips", Alerts.CH_SYNC to "Sync", Alerts.CH_QUIET to "Silent alerts (repeats, quiet hours)")) {
             f.button("$label…") {
                 startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName).putExtra(Settings.EXTRA_CHANNEL_ID, ch))
             }

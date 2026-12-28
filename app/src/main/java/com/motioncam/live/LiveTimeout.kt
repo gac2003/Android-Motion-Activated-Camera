@@ -9,9 +9,12 @@ import android.os.Looper
  * A live view that was left on by accident doesn't run for hours (camera battery and heat, data, the relay
  * allowance): after [WATCH_MIN] minutes it asks "Still watching?" and stops after a [COUNTDOWN_S]-second countdown
  * unless you tap Keep watching, which starts the next [WATCH_MIN] minutes. Leaving the screen stops the live view and
- * this check at once (the screens call [cancel]), so it never appears after you've left.
+ * this check at once (the screens call [cancel]), so it never appears after you've left. The clip player asks the same
+ * after a quarter of an hour without a touch: it goes on from clip to clip with the screen lit.
  */
-class LiveTimeout(private val a: Activity, private val stop: () -> Unit) {
+class LiveTimeout(private val a: Activity, private val minutes: Int = WATCH_MIN,
+                  private val why: String = "Live view has been on for $WATCH_MIN minutes. It stops in %d s to save the camera's battery and your data.",
+                  private val stop: () -> Unit) {
     companion object {
         const val WATCH_MIN = 10
         const val COUNTDOWN_S = 10
@@ -43,12 +46,12 @@ class LiveTimeout(private val a: Activity, private val stop: () -> Unit) {
         }
     }
 
-    private fun text() = "Live view has been on for $WATCH_MIN minutes. It stops in $left s to save the camera's battery and your data."
+    private fun text() = why.format(left)
 
-    /** Live view started (or you kept watching): the next check in [WATCH_MIN] minutes. */
+    /** Live view started (or you kept watching): the next check in [minutes] minutes. */
     fun restart() {
         cancel()
-        ui.postDelayed(ask, WATCH_MIN * 60_000L)
+        ui.postDelayed(ask, minutes * 60_000L)
     }
 
     /** Live view stopped (or the screen left): no check. */

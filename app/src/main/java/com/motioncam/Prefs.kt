@@ -190,6 +190,8 @@ class Prefs(ctx: Context) {
     var alertMotionGapMin: Int get() = i("alertMotionGapMin", 5); set(v) = put("alertMotionGapMin", v)
     /** At most one motion alert per camera every this many seconds (from 15 s); older versions kept minutes. */
     var alertMotionGapSec: Int get() = i("alertMotionGapSec", alertMotionGapMin * 60); set(v) = put("alertMotionGapSec", v)
+    /** After a motion alert rang, more motion on that camera within this many minutes comes as silent alerts (0 = each one rings). */
+    var alertRingMin: Int get() = i("alertRingMin", 15); set(v) = put("alertRingMin", v)
     var alertClip: Boolean get() = b("alertClip", false); set(v) = put("alertClip", v)
     /** A picture of the clip in its alerts (off: text only, e.g. on a lock screen others can see). */
     var alertPicture: Boolean get() = b("alertPicture", true); set(v) = put("alertPicture", v)
@@ -236,7 +238,7 @@ class Prefs(ctx: Context) {
         val LIVE_KEYS = listOf("liveStay", "livePinForView", "liveCamera", "liveStandby", "liveRemoteStart", "liveSmooth", "cardSnapshot")
         val REMOTE_FOLDER_KEYS = listOf("remoteKeepCopy")
         val PLAYER_KEYS = listOf("skipMs", "stripZoom")
-        val ALERT_KEYS = listOf("alertsOn", "alertsInApp", "alertsAlways", "alertsNoCard", "alertsPoll", "alertRemote", "alertMotion", "alertMotionGapMin", "alertMotionGapSec", "alertClip", "alertPicture", "alertBattery", "alertBatteryPct",
+        val ALERT_KEYS = listOf("alertsOn", "alertsInApp", "alertsAlways", "alertsNoCard", "alertsPoll", "alertRemote", "alertMotion", "alertMotionGapMin", "alertMotionGapSec", "alertRingMin", "alertClip", "alertPicture", "alertBattery", "alertBatteryPct",
             "alertCharger", "alertHot", "alertOffline", "alertOfflineMin", "alertBackOnline", "alertMonitoring", "alertSync",
             "quietOn", "quietFrom", "quietTo", "quietMode")
         val CAMERA_KEYS = listOf("camera", "exposureAuto", "evIndex", "iso", "shutterNs", "focusAuto", "focusPos",

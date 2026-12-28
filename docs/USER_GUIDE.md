@@ -75,6 +75,8 @@ Clips are saved in **Movies/MotionCam** (visible in Gallery and over USB).
 * **Filmstrip**: the playing clip opens into its frames; drag to scrub, pinch for more or fewer frames, tap another
   clip to jump.
 * **Double-tap** left or right to skip (1 s by default; the **±** button changes it, down to frame by frame).
+* **Clips in a remote folder** are only downloaded when you open them: the open clip, and in advance the one on each side
+  (whole up to 10 MB, else its start). After 15 minutes without a touch the player asks *Still watching?* and pauses.
 * **Pinch** to zoom into the picture, drag to look around.
 * **⋮**: favourite, collections, tags, save / back up, protect, share, delete.
 
@@ -164,6 +166,10 @@ be a camera needs a **PIN**.
     completely, use *Exit MotionCam* in the camera phone's notification.
 * **Push alerts** (own build with a push key, [SETUP.md](../SETUP.md#7-push-alerts-optional)): cameras alert your
   other phones instantly with MotionCam closed, no *Stay connected* or 15-minute check needed.
+* **Repeats are silent**: the first motion alert comes at once and rings. For the next 15 minutes (Alerts → *After one
+  rings, repeats are silent for*; *off* makes each one ring) more motion on that camera arrives as one silent alert each,
+  once its clip is saved, with the picture in it. During quiet hours, silent alerts don't wake the phone: they are there
+  when you pick it up.
 * **Clip pictures**: once a clip is saved, its alert and its row in Activity show a small picture of it (the camera
   keeps a week of them); Alerts → *Show a picture of the clip* turns them off in notifications. A camera's Home card shows its latest clip, not the last live view or screenshot.
 * **Remote start** (on by default on camera phones, Settings → Your phones; needs its PIN, *Display over other apps*

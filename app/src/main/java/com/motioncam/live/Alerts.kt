@@ -19,7 +19,7 @@ import java.util.Calendar
  *  - one Android channel per kind (motion, clips, camera status, connection, sync), so each can also be silenced or
  *    given its own sound in the phone's settings;
  *  - motion: at most one alert per camera every N minutes; motion in between updates the same notification
- *    silently ("3 times since 1:32");
+ *    silently ("3 times since 1:32"); after one rang, more within a while (15 minutes) are silent alerts of their own;
  *  - battery: once when it drops below the threshold (again only after it recovered or charged);
  *  - camera offline: only after it stayed offline for N minutes (short drops are ignored), and only if it was
  *    monitoring; "back online" replaces the same notification;
@@ -51,7 +51,7 @@ object Alerts {
         nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Camera battery, heat and monitoring", NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel(CH_CONN, "Camera offline / back online", NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel(CH_SYNC, "Collection sync problems", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_QUIET, "During quiet hours (silent)", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_QUIET, "Silent alerts (repeats, quiet hours)", NotificationManager.IMPORTANCE_LOW))
     }
 
     // ------------------------------------------------------------------ mute / quiet hours
@@ -238,19 +238,30 @@ object Alerts {
         return "$base · ${sec}s clip saved — tap to watch"
     }
     private val motion = HashMap<String, MotionState>()
+    /** When each camera's motion alert last rang here. */
+    private val rang = HashMap<String, Long>()
+
+    /** Whether a motion alert rings: the camera said so ([told]), or the last one that did is long enough ago. */
+    private fun ringing(p: Prefs, cam: String, told: Boolean, now: Long): Boolean =
+        (told || now - (rang[cam] ?: 0L) >= p.alertRingMin * 60_000L).also { if (it) rang[cam] = now }
 
     /** Events already alerted (a push and the live connection can both bring one). */
     private val handled = LinkedHashSet<String>()
 
-    /** [done]: called once handling is over (a clip alert: after its picture was fetched or given up on). */
+    /**
+     * [ring]: the camera decided that this motion alert rings; [repeat]: a clip whose motion wasn't announced, a silent
+     * alert of its own (see [Push.wants]). [done]: called once handling is over (a clip alert: after its picture was
+     * fetched or given up on).
+     */
     fun onEvent(ctx: Context, cam: String, t: Long, d: JSONObject, key: String? = null, inlinePic: android.graphics.Bitmap? = null,
-                done: (() -> Unit)? = null) {
+                ring: Boolean = false, repeat: Boolean = false, done: (() -> Unit)? = null) {
         var later = false
-        try { later = handle(ctx, cam, t, d, key, inlinePic, done) } finally { if (!later) done?.invoke() }
+        try { later = handle(ctx, cam, t, d, key, inlinePic, ring, repeat, done) } finally { if (!later) done?.invoke() }
     }
 
     /** True when [done] is left to the picture fetch (it then calls it). */
-    private fun handle(ctx: Context, cam: String, t: Long, d: JSONObject, key: String?, inlinePic: android.graphics.Bitmap?, done: (() -> Unit)?): Boolean {
+    private fun handle(ctx: Context, cam: String, t: Long, d: JSONObject, key: String?, inlinePic: android.graphics.Bitmap?, ring: Boolean, repeat: Boolean,
+                       done: (() -> Unit)?): Boolean {
         if (key != null) synchronized(handled) {
             if (!handled.add("$cam/$key")) return false
             while (handled.size > 300) handled.remove(handled.first())
@@ -264,20 +275,27 @@ object Alerts {
                 val silent = gate(ctx, cam, false) ?: return false
                 val st = motion.getOrPut(cam) { MotionState() }
                 val now = System.currentTimeMillis()
-                if (now - st.lastAlert < p.alertMotionGapSec * 1000L) {
+                if (!ring && now - st.lastAlert < p.alertMotionGapSec * 1000L) {
                     // within the quiet gap: update the same notification, no sound
                     st.count++
                     post(ctx, cam, "motion", CH_MOTION, "Motion · $name", motionText(p, st), silent = true, update = true, clip = st.clip, picture = st.pic, st = st)
                 } else {
+                    val loud = ringing(p, cam, ring, now)
                     st.lastAlert = now; st.count = 1; st.since = now; st.clip = null; st.pic = null
-                    post(ctx, cam, "motion", CH_MOTION, "Motion · $name", motionText(p, st), silent, st = st)
+                    post(ctx, cam, "motion", CH_MOTION, "Motion · $name", motionText(p, st), silent || !loud, st = st)
                 }
             }
             "clip" -> {
                 val ref = clipRef(d)
                 // MotionCam may have been closed since the motion alert (Android ends it in the background): the alert
                 // still shown says what it was about
-                val st = motion[cam] ?: restoreMotion(ctx, cam)?.also { motion[cam] = it }
+                var last = motion[cam] ?: restoreMotion(ctx, cam)?.also { motion[cam] = it }
+                // when its motion began (this phone's clock)
+                val began = (d.optLong("mt").takeIf { it > 0 } ?: (t - d.optLong("dur"))) - Live.serverOffset
+                // a repeat is an alert of its own, unless the live connection already showed its motion
+                val own = repeat && ref != null && p.alertMotion && last?.let { it.clip == null && Math.abs(it.since - began) < 60_000L } != true
+                if (own) last = MotionState(lastAlert = System.currentTimeMillis(), count = 1, since = began).also { motion[cam] = it }
+                val st = last
                 val toMotion = ref != null && p.alertMotion && st != null && System.currentTimeMillis() - st.lastAlert < maxOf(p.alertMotionGapSec * 1000L, 10 * 60_000L)
                 if (!toMotion && !p.alertClip) return false
                 val app = ctx.applicationContext
@@ -293,7 +311,8 @@ object Alerts {
                             // the motion alert now leads to the clip it recorded (updated silently), with its picture
                             if (toMotion && st != null) {
                                 st.clip = ref; if (pic != null) st.pic = pic
-                                gate(app, cam, false)?.let { post(app, cam, "motion", CH_MOTION, "Motion · $name", motionText(p, st), silent = true, update = true, clip = ref, picture = pic, st = st) }
+                                gate(app, cam, false)?.let { post(app, cam, "motion", CH_MOTION, "Motion · $name", motionText(p, st), silent = true, update = !own, clip = ref,
+                                    at = if (own) began else System.currentTimeMillis(), picture = pic, st = st) }
                             }
                             if (p.alertClip) gate(app, cam, false)?.let { s -> post(app, cam, "clip", CH_CLIP, "New clip · $name",
                                 d.optString("text") + if (ref != null) " — tap to watch" else "", s, clip = ref, picture = pic) }
@@ -314,7 +333,8 @@ object Alerts {
                 val now = System.currentTimeMillis()
                 val within = now - st.lastAlert < p.alertMotionGapSec * 1000L
                 if (!within) st.lastAlert = now
-                post(ctx, cam, "motion", CH_MOTION, "Motion · $name", "Lots of motion (×${d.optInt("n")} this hour)", silent = silent || within, update = within)
+                val loud = !within && ringing(p, cam, false, now)
+                post(ctx, cam, "motion", CH_MOTION, "Motion · $name", "Lots of motion (×${d.optInt("n")} this hour)", silent = silent || !loud, update = within)
             }
             "hot" -> if (p.alertHot) gate(ctx, cam, false)?.let { s -> post(ctx, cam, "hot", CH_STATUS, "Camera too hot · $name", d.optString("text"), s) }
             "unplugged" -> if (p.alertCharger) gate(ctx, cam, false)?.let { s -> post(ctx, cam, "power", CH_STATUS, "Charger unplugged · $name", d.optString("text"), s) }

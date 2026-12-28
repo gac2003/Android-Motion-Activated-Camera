@@ -113,9 +113,13 @@ object Push {
         val d = LiveNet.open(ctx, data["e"])?.let { try { JSONObject(it) } catch (_: Exception) { null } } ?: return   // not our network
         val t = data["t"]?.toLongOrNull() ?: return
         val key = data["k"]
+        // the camera's decision (cameras that know this phone's "repeats are silent"): this one rings, or a silent repeat
+        val ring = data["g"] == "1"; val repeat = data["r"] == "1"
         Live.phones.getOrPut(cam) { Live.Phone(cam) }.let { if (it.name.isEmpty()) it.name = data["n"] ?: "" }
         val type = d.optString("type")
         if (type in ActivityTypes.OVERVIEW && type != "clip") AlertInbox.noteEvent(ctx, cam, t - Live.serverOffset)
+        // a repeat only comes as its clip: the motion itself is new in Activity too
+        if (repeat) d.optLong("mt").takeIf { it > 0 }?.let { AlertInbox.noteEvent(ctx, cam, it - Live.serverOffset) }
         Live.markHandled(ctx, cam, t)
         // only a clip alert with its picture needs the live connection (to fetch the picture, ~10 KB): online just for that,
         // then offline again unless MotionCam is using it. Other alerts don't connect at all. The fetch happens while this
@@ -126,11 +130,11 @@ object Push {
             // the picture came with the push (cameras on this version): shown at once, nothing to connect for
             val inline = data["p"]?.let { ClipThumbStore.openInline(ctx, cam, it, data["pp"] == "1") }
             if (inline != null) com.motioncam.Diagnostics.count("alert pictures in the push") else Live.hold(ctx)
-            try { alertNow(Alerts.PIC_WAIT_MS + 1500) { done -> Alerts.onEvent(ctx, cam, t, d, key, inline, done) } }
+            try { alertNow(Alerts.PIC_WAIT_MS + 1500) { done -> Alerts.onEvent(ctx, cam, t, d, key, inline, repeat = repeat, done = done) } }
             finally { if (inline == null) Live.letGo(ctx) }   // offline again before this push is over
             return
         }
-        alertNow(3_000) { done -> Alerts.onEvent(ctx, cam, t, d, key, done = done) }
+        alertNow(3_000) { done -> Alerts.onEvent(ctx, cam, t, d, key, ring = ring, repeat = repeat, done = done) }
     }
 
     /**
@@ -214,22 +218,24 @@ object Push {
     private var motionSince = false
     private val sent = ArrayDeque<Long>()
 
-    /** Is a push for [type] due now? Updates the limits when it is. */
+    /** Is a push for [type] allowed now? ([noteSent] counts it once it really goes.) */
     @Synchronized
     private fun allow(type: String, now: Long): Boolean {
         while (sent.isNotEmpty() && now - sent.first() > 3_600_000L) sent.removeFirst()
         if (sent.size >= 240) return false
         val last = lastOf[type] ?: 0L
-        val ok = when (type) {
+        return when (type) {
             "motion" -> now - last >= 5_000L
-            "clip" -> motionSince || now - last >= 5_000L
+            "clip" -> motionSince || waiting.values.any { it.isNotEmpty() } || now - last >= 5_000L
             else -> now - last >= 10 * 60_000L
         }
-        if (!ok) return false
+    }
+
+    @Synchronized
+    private fun noteSent(type: String, now: Long) {
         lastOf[type] = now
         motionSince = type == "motion"
         sent.addLast(now)
-        return true
     }
 
     /** A camera event was written ([key], at server time [t]): pushed to the other phones when worth it. */
@@ -239,12 +245,12 @@ object Push {
         return JSONObject()
             // "inside MotionCam only" shows nothing while it's closed: no pushes needed at all
             .put("on", p.alertsOn && !p.alertsInApp)
-            .put("motion", p.alertMotion).put("gap", p.alertMotionGapSec)
+            .put("motion", p.alertMotion).put("gap", p.alertMotionGapSec).put("ring", p.alertRingMin)
             .put("clip", p.alertClip).put("pic", p.alertPicture)
             .put("hot", p.alertHot).put("power", p.alertCharger).put("mon", p.alertMonitoring)
             .put("mute", JSONObject(Alerts.mutes(ctx)))
-            // quiet hours in which this phone shows none of the pushed alerts (silent ones are still shown, so still sent)
-            .apply { if (p.quietOn && p.quietMode != 0) put("quiet", JSONObject().put("from", p.quietFrom).put("to", p.quietTo).put("tz", java.util.TimeZone.getDefault().id)) }
+            // quiet hours: with mode 0 alerts are shown silently (sent so that they don't wake this phone), else not at all
+            .apply { if (p.quietOn) put("quiet", JSONObject().put("from", p.quietFrom).put("to", p.quietTo).put("mode", p.quietMode).put("tz", java.util.TimeZone.getDefault().id)) }
     }
 
     /**
@@ -262,54 +268,88 @@ object Push {
         return if (from <= to) m in from until to else m >= from || m < to
     }
 
-    /** When each phone last got each kind (token|type), and phones whose motion alert still waits for its clip. */
+    /** When each phone last got a motion alert ("token|motion"), and last one that rang ("token|ring"). */
     private val lastTo = HashMap<String, Long>()
-    private val clipFor = HashSet<String>()
+
+    /** A motion a phone was (or, [repeat], will be) alerted about, whose clip is still being recorded. [mt] = the event's time. */
+    private class Waiting(val mt: Long, val repeat: Boolean)
+    private val waiting = HashMap<String, ArrayDeque<Waiting>>()
+
+    /** How a phone gets one event. */
+    internal class Send(
+        /** At once, waking the phone; else when it next wakes (or right away if it is awake). */
+        val high: Boolean,
+        /** This motion alert rings (the camera keeps track, so a push that arrives late or early can't change it). */
+        val ring: Boolean = false,
+        /** A silent alert of its own for a motion that wasn't announced: motion, clip and picture in one push. */
+        val repeat: Boolean = false,
+        /** It may wait for hours (quiet hours): kept, and every one of them delivered. */
+        val keep: Boolean = false)
 
     /**
-     * Should this phone (its alert settings [a]) get a push for [type] now, and at high priority? A phone that would
-     * drop it anyway (alerts off, kind off, muted, or within its "at most one motion alert every…") isn't woken for
-     * nothing. A clip only goes to a phone that alerts on clips, or to add its picture to that phone's last motion
-     * alert (then at normal priority: it updates an alert already shown).
+     * What a phone with these alert settings ([a]) gets for this event, or null. A phone that would drop it anyway (alerts
+     * off, kind off, muted, quiet hours without alerts, or within its "at most one alert every…") isn't woken for nothing.
+     *
+     * Motion: the first alert goes at once and rings, and its clip follows to add the picture. For the next "ring"
+     * minutes further motion only goes out when its clip is saved, as one silent alert with everything in it: half the
+     * wake-ups, for alerts nobody has to jump up for. Quiet hours with silent alerts: always like that, and without
+     * waking the phone.
      */
     @Synchronized
-    private fun wants(a: JSONObject?, tok: String, me: String, type: String, now: Long): Pair<Boolean, Boolean> {
-        if (a == null) return true to true   // an older version: everything, as before
-        if (!a.optBoolean("on", true)) return false to false
-        if ((a.optJSONObject("mute")?.optLong(me) ?: 0L) > now) return false to false
-        if (quiet(a.optJSONObject("quiet"), now)) return false to false   // it would wake up only to drop it
+    internal fun wants(a: JSONObject?, tok: String, me: String, type: String, now: Long, mt: Long): Send? {
+        if (a == null) return Send(high = true)   // an older version: everything, as before
+        if (!a.optBoolean("on", true)) return null
+        if ((a.optJSONObject("mute")?.optLong(me) ?: 0L) > now) return null
+        val q = a.optJSONObject("quiet")
+        val quiet = quiet(q, now)
+        if (quiet && q!!.optInt("mode", 2) != 0) return null   // it would wake up only to drop it
+        val high = !quiet
         return when (type) {
             "motion" -> {
-                if (!a.optBoolean("motion", true)) return false to false
+                if (!a.optBoolean("motion", true)) return null
                 val gap = a.optInt("gap", 300).coerceAtLeast(1) * 1000L
-                if (now - (lastTo["$tok|motion"] ?: 0L) < gap) return false to false
+                if (now - (lastTo["$tok|motion"] ?: 0L) < gap) return null
                 lastTo["$tok|motion"] = now
-                clipFor += tok
-                true to true
+                val repeat = quiet || now - (lastTo["$tok|ring"] ?: 0L) < a.optInt("ring", 0) * 60_000L   // (no "ring": an older version)
+                waiting.getOrPut(tok) { ArrayDeque() }.let { it.addLast(Waiting(mt, repeat)); while (it.size > 5) it.removeFirst() }
+                if (repeat) return null
+                lastTo["$tok|ring"] = now
+                Send(high = true, ring = true)
             }
             "clip" -> {
                 val wantClip = a.optBoolean("clip", false)
-                val forMotion = clipFor.remove(tok)
-                // high priority whenever it changes what's shown: a normal one waits while the phone sleeps (often until
-                // it's unlocked), so the motion alert's picture never came while the screen was off
-                (wantClip || forMotion) to (wantClip || (forMotion && a.optBoolean("pic", true)))
+                // the motion it was recorded for, if this phone was (or is still to be) told about it
+                // (a clip that doesn't say which: the one waiting longest)
+                val w = waiting[tok]?.let { l -> l.firstOrNull { mt == 0L || Math.abs(it.mt - mt) < 1_000 }?.also { m -> l.removeAll { it.mt <= m.mt } } }
+                when {
+                    w?.repeat == true -> Send(high, repeat = true, keep = quiet)
+                    // high priority whenever it changes what's shown: a normal one waits while the phone sleeps (often until
+                    // it's unlocked), so the motion alert's picture never came while the screen was off
+                    w != null -> Send(high && (wantClip || a.optBoolean("pic", true)), keep = quiet)
+                    wantClip -> Send(high, keep = quiet)
+                    else -> null
+                }
             }
-            "hot" -> a.optBoolean("hot", true) to true
-            "unplugged" -> a.optBoolean("power", true) to true
-            else -> a.optBoolean("mon", true) to true   // monitoring stopped / shut off
+            "hot" -> if (a.optBoolean("hot", true)) Send(high) else null
+            "unplugged" -> if (a.optBoolean("power", true)) Send(high) else null
+            else -> if (a.optBoolean("mon", true)) Send(high) else null   // monitoring stopped / shut off
         }
     }
+
+    private class Target(val token: String, val how: Send, val pic: Boolean)
 
     fun onEvent(ctx: Context, type: String, d: JSONObject, key: String?, t: Long, to: List<String>? = null) {
         if (!canSend || type !in PUSHED) return
         val me = Device.id(ctx)
         val now = System.currentTimeMillis()
-        // (token, high priority, wants pictures): only the phones that will show it
-        val targets: List<Triple<String, Boolean, Boolean>> = to?.map { Triple(it, true, false) }
-            ?: Live.phones.values.filter { it.id != me && !it.push.isNullOrEmpty() }.distinctBy { it.push }
-                .mapNotNull { p -> wants(p.alerts, p.push!!, me, type, now).takeIf { it.first }?.let { Triple(p.push!!, it.second, p.alerts?.optBoolean("pic", true) ?: true) } }
-        if (targets.isEmpty()) { com.motioncam.Diagnostics.count("pushes skipped (no phone wants them)"); return }
         if (!allow(type, now)) return
+        // only the phones that will show it
+        val mt = if (type == "motion") t else d.optLong("mt")
+        val targets: List<Target> = to?.map { Target(it, Send(high = true), false) }
+            ?: Live.phones.values.filter { it.id != me && !it.push.isNullOrEmpty() }.distinctBy { it.push }
+                .mapNotNull { p -> wants(p.alerts, p.push!!, me, type, now, mt)?.let { Target(p.push!!, it, p.alerts?.optBoolean("pic", true) ?: true) } }
+        if (targets.isEmpty()) { com.motioncam.Diagnostics.count("pushes skipped (no phone wants them)"); return }
+        noteSent(type, now)
         val app = ctx.applicationContext
         appCtx = app
         val sealed = LiveNet.seal(app, d.toString())
@@ -318,28 +358,31 @@ object Push {
             val access = try { accessToken() } catch (_: Exception) { null } ?: run { pushFailed("Couldn't get a push access token from Google (check the push key)"); return@Thread }
             // a clip's picture rides along in the push (small, ~2-3 KB) for the phones that show pictures: a locked
             // phone can show it without connecting (the connection it would need is often not allowed while it sleeps)
-            val pic = if (type != "clip" || targets.none { it.third }) null else try {
-                val base = JSONObject().put("c", me).put("n", name).put("t", t.toString()).put("e", sealed).put("k", key ?: "").put("pp", "1").toString().length
+            val pic = if (type != "clip" || targets.none { it.pic }) null else try {
+                val base = JSONObject().put("c", me).put("n", name).put("t", t.toString()).put("e", sealed).put("k", key ?: "").put("pp", "1").put("r", "1").toString().length
                 ClipThumbStore.inline(app, d.optString("name"), PUSH_BUDGET - base - 8)
             } catch (_: Exception) { null }
-            for ((tok, high, wantsPic) in targets) try { send(access, tok, me, name, type, sealed, key, t, high, if (wantsPic) pic else null, CameraLink.pinFor(app) != null) } catch (_: Exception) {}
+            for (x in targets) try { send(access, x.token, me, name, type, sealed, key, t, x.how, if (x.pic) pic else null, CameraLink.pinFor(app) != null) } catch (_: Exception) {}
         }.start()
     }
 
     /** What a push's data may take (Google's limit is 4 KB): the clip picture gets what the rest leaves. */
     private const val PUSH_BUDGET = 3800
 
-    private fun send(access: String, token: String, cam: String, name: String, type: String, sealed: String, key: String?, t: Long, high: Boolean = true,
+    private fun send(access: String, token: String, cam: String, name: String, type: String, sealed: String, key: String?, t: Long, how: Send,
                      pic: String? = null, pinned: Boolean = false) {
         val data = JSONObject().put("c", cam).put("n", name).put("t", t.toString()).put("e", sealed)
         if (key != null) data.put("k", key)
+        if (how.ring) data.put("g", "1")
+        if (how.repeat) data.put("r", "1")
         if (pic != null) { data.put("p", pic); if (pinned) data.put("pp", "1") }
         val msg = JSONObject().put("message", JSONObject()
             .put("token", token)
             .put("data", data)
-            .put("android", JSONObject().put("priority", if (high) "HIGH" else "NORMAL")
-                .put("ttl", if (type == "motion" || type == "clip") "3600s" else "86400s")
-                .put("collapse_key", "$cam-$type")))
+            .put("android", JSONObject().put("priority", if (how.high) "HIGH" else "NORMAL")
+                .put("ttl", if (how.keep) "43200s" else if (type == "motion" || type == "clip") "3600s" else "86400s")
+                // (without a key a newer one doesn't replace an older one still waiting: a night's alerts all arrive)
+                .apply { if (!how.keep) put("collapse_key", "$cam-$type") }))
         val c = URL("https://fcm.googleapis.com/v1/projects/${LiveConfig.PROJECT_ID}/messages:send").openConnection() as HttpURLConnection
         c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10_000; c.readTimeout = 15_000
         c.setRequestProperty("Authorization", "Bearer $access")

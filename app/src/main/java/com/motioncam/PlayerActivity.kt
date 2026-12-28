@@ -40,6 +40,10 @@ class PlayerActivity : Activity() {
         const val EXTRA_REMOTE = "remote"
         /** After a skip: further taps on that side keep skipping, other taps are ignored, for this long. */
         private const val SKIP_GUARD_MS = 1000L
+        /** Playing this long without a touch: "Still watching?". */
+        private const val STILL_MIN = 15
+        /** A clip has to stay on this long before it and its neighbours are downloaded ahead (not while skipping along). */
+        private const val SETTLED_MS = 600L
     }
 
     private var remote: com.motioncam.remote.RemoteSource? = null
@@ -301,17 +305,21 @@ class PlayerActivity : Activity() {
         super.onResume()
         updateSkipLabels()   // may have been changed in Settings
         immersive(true)      // the phone's bars stay hidden (a swipe shows them briefly)
-        if (playing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (playing) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); still.restart() }
         ui.post(ticker)
     }
 
     private var watchedIndex = -1
+    /** Its download, and those of the clips either side, were asked for (not while a finger drags over the filmstrip). */
+    private var watchedWhole = false
+    private var watchedAt = 0L
 
     override fun onPause() {
         // leaving the player: nothing is being watched, so a long clip's download stops where it is
-        watchedIndex = -1
+        watchedIndex = -1; watchedWhole = false
         try { com.motioncam.remote.StreamCache.watching(this, null) } catch (_: Exception) {}
         ui.removeCallbacks(ticker)
+        still.cancel()
         if (playing) togglePlay()
         super.onPause()
     }
@@ -494,8 +502,16 @@ class PlayerActivity : Activity() {
         try { mp.playbackParams = mp.playbackParams.setSpeed(speed) } catch (_: Exception) {}
     }
 
+    /** Playing on and on without a touch: "Still watching?", and it pauses (so the screen can go off) if nobody answers. */
+    private val still by lazy {
+        com.motioncam.live.LiveTimeout(this, STILL_MIN, "No touch for $STILL_MIN minutes. Playback pauses in %d s, so the screen can turn off.") { if (playing) togglePlay() }
+    }
+
+    override fun onUserInteraction() { super.onUserInteraction(); if (visible && playing) still.restart() }
+
     private fun setPlaying(p: Boolean) {
         playing = p
+        if (p && visible) still.restart() else still.cancel()
         if (::playPill.isInitialized) {
             pillIcon.setImageDrawable(IconDrawable(if (p) IconDrawable.Kind.PAUSE else IconDrawable.Kind.PLAY))
             playPill.contentDescription = if (p) "Pause" else "Play"
@@ -1101,13 +1117,18 @@ class PlayerActivity : Activity() {
         if (i !in clips.indices) return
         // the clip on screen is the one worth downloading whole (a remote one); the one before stops where it is
         if (i != watchedIndex) {
-            watchedIndex = i
-            try { com.motioncam.remote.StreamCache.watching(this, com.motioncam.remote.RemoteRepo.entry(clips[i].id)) } catch (_: Exception) {}
+            watchedIndex = i; watchedWhole = false; watchedAt = android.os.SystemClock.uptimeMillis()
+            // skipping along, or dragging over the filmstrip: a clip passed on the way only loads what the player reads
+            try { com.motioncam.remote.StreamCache.passing(com.motioncam.remote.RemoteRepo.entry(clips[i].id)) } catch (_: Exception) {}
+        }
+        if (!scrubbing && !watchedWhole && android.os.SystemClock.uptimeMillis() - watchedAt >= SETTLED_MS) {
+            watchedWhole = true
             // the clips either side are fetched in advance (whole when short, their start when long), so going back
-            // is as quick as going forward
-            for (n in intArrayOf(i - 1, i + 1)) clips.getOrNull(n)?.let { c ->
-                try { com.motioncam.remote.RemoteRepo.entry(c.id)?.let { com.motioncam.remote.StreamCache.start(this, it) } } catch (_: Exception) {}
-            }
+            // is as quick as going forward; no others
+            try {
+                fun entry(n: Int) = clips.getOrNull(n)?.let { com.motioncam.remote.RemoteRepo.entry(it.id) }
+                com.motioncam.remote.StreamCache.watching(this, entry(i), listOfNotNull(entry(i - 1), entry(i + 1)))
+            } catch (_: Exception) {}
         }
         // while a jump is still loading/seeking, keep showing where the user landed (no jitter)
         if (holdMs >= 0 && System.currentTimeMillis() - holdSince > 2500) holdMs = -1

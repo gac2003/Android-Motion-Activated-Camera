@@ -21,18 +21,20 @@ import java.util.concurrent.Executors
  * scrubbing and filmstrip frames are instant and work offline.
  *
  * Only what is wanted is downloaded:
- *  - a short clip (up to [SMALL]) is fetched whole at once, so going from clip to clip stays seamless;
- *  - the clip being watched ([watching]) is fetched whole too, whatever its size;
- *  - any other longer clip is fetched only as far as it is being read plus a few MB ahead: its start when the player
- *    fetches the clips either side of the watched one in advance. When nobody reads on (skipped, the player left), the download stops and keeps what
- *    it has; it carries on from there when the clip is read or watched again;
+ *  - nothing until a clip is opened: lists only load small pictures;
+ *  - the open clip ([watching]) is fetched whole, whatever its size;
+ *  - the clips either side of it in advance, so going from clip to clip stays seamless: a short one (up to [SMALL])
+ *    whole, a longer one its start;
+ *  - any other clip (dragged past on the filmstrip, skipped) only as far as it is being read plus a few MB ahead. When
+ *    nobody reads on, or the player is left, the download stops and keeps what it has; it carries on from there when the
+ *    clip is opened again;
  *  - a clip that is almost complete (90 %, or under [TAIL] to go) is finished anyway, and so is one that is being
  *    saved to the phone or copied.
  */
 object StreamCache {
     const val MAX_CACHE = 1_500_000_000L
 
-    /** Clips up to this size are downloaded whole straight away. */
+    /** Clips up to this size are downloaded whole in advance (next to the open one). */
     const val SMALL = 10_000_000L
     /** A longer clip starts with this much. */
     private const val INITIAL = 4_000_000L
@@ -76,8 +78,8 @@ object StreamCache {
         synchronized(active) {
             active[key(e)]?.let { dl ->
                 if (dl.error != null) return@let
-                // stopped part-way when MotionCam was left: carries on as it would have
-                if (dl.size <= 0 || dl.size <= SMALL) need(dl, Long.MAX_VALUE)
+                // stopped part-way earlier: carries on as it would have
+                if (whole(dl)) need(dl, Long.MAX_VALUE)
                 else synchronized(dl.lock) {
                     if (!dl.running && !dl.complete && dl.available < INITIAL) {
                         dl.want = INITIAL; dl.running = true; dl.lastProgress = System.currentTimeMillis()
@@ -94,9 +96,9 @@ object StreamCache {
                 return dl
             }
             active[key(e)] = dl
-            // a short clip (or one of unknown size) whole; a longer one its start, the rest as it is read
+            // a short clip that is open or next door whole; any other its start, the rest as it is read
             synchronized(dl.lock) {
-                dl.want = if (dl.size <= 0 || dl.size <= SMALL) Long.MAX_VALUE else INITIAL
+                dl.want = if (whole(dl)) Long.MAX_VALUE else INITIAL
                 dl.running = true
             }
             pool.execute { run(app, dl) }
@@ -125,27 +127,44 @@ object StreamCache {
     }
 
     @Volatile private var watched: String? = null
+    /** The clips either side of the watched one. */
+    @Volatile private var beside: Set<String> = emptySet()
+
+    /** Downloaded whole without being read: a short clip that is open or next to the open one (or one of unknown size). */
+    private fun whole(dl: Download): Boolean = dl.keep || dl.size <= 0 ||
+        (dl.size <= SMALL && key(dl.entry).let { it == watched || it in beside })
+
+    private fun halt(dl: Download) = synchronized(dl.lock) { if (!dl.complete) dl.want = dl.available }
 
     /**
-     * The clip being watched now ([e]; null = none, the player closed or shows a clip on the phone): it is downloaded
-     * whole, so scrubbing and its filmstrip are quick. The one watched before stops where it is (unless nearly complete).
+     * The clip open in the player now ([e]) and the ones either side of it ([near]): only these are downloaded, the open
+     * one whole, so scrubbing and its filmstrip are quick. Every other clip (skipped, dragged past on the filmstrip) stops
+     * where it is, unless it is nearly complete or needed whole for something else. [e] null = nothing is open (the player
+     * closed, or shows a clip on the phone): all of them stop. They carry on from there when they are opened.
      */
-    fun watching(ctx: Context, e: RemoteRepo.Entry?) {
+    fun watching(ctx: Context, e: RemoteRepo.Entry?, near: List<RemoteRepo.Entry> = emptyList()) {
         val k = e?.let { key(it) }
+        val sides = near.map { key(it) }.toSet()
         val old = watched
-        if (old == k) return
-        watched = k
-        if (old != null) active[old]?.let { dl -> synchronized(dl.lock) { if (!dl.complete) dl.want = dl.available } }
+        if (k != null && old == k && sides == beside) return
+        watched = k; beside = sides
+        // (the one watched before too, even when it is next door now: a long one isn't needed whole any more)
+        for ((ak, dl) in active) if (!dl.keep && ak != k && (ak == old || ak !in sides)) halt(dl)
         if (e != null) need(start(ctx, e), Long.MAX_VALUE)
+        for (n in near) start(ctx, n)
     }
 
-    /**
-     * MotionCam was left: clips fetched in advance stop where they are too (unless nearly complete, or needed whole for
-     * something else); they carry on from there when they are wanted again.
-     */
+    /** The player just came to this clip and may be gone again in a moment: it goes on as it was, all the others stop. */
+    fun passing(e: RemoteRepo.Entry?) {
+        val k = e?.let { key(it) }
+        watched = null; beside = emptySet()
+        for ((ak, dl) in active) if (!dl.keep && ak != k) halt(dl)
+    }
+
+    /** MotionCam was left: nothing is watched any more, whatever was still being read (see [watching]). */
     fun leave() {
-        watched = null
-        for (dl in active.values) if (!dl.keep) synchronized(dl.lock) { if (!dl.complete) dl.want = dl.available }
+        watched = null; beside = emptySet()
+        for (dl in active.values) if (!dl.keep) halt(dl)
     }
 
     /** Enough for now: as far as wanted, unless the clip is nearly complete anyway. */
@@ -167,6 +186,7 @@ object StreamCache {
                 val offset = if (dl.part.exists()) dl.part.length() else 0L   // resume a partial download
                 dl.available = offset
                 if (dl.size > 0 && offset >= dl.size) break
+                if (enough(dl)) { paused = true; break }   // not wanted any more by the time its turn came: don't even connect
                 try {
                     RemoteSources.reader(ctx, dl.entry.src).use { r ->
                         r.open(dl.entry.file, offset).use { input ->

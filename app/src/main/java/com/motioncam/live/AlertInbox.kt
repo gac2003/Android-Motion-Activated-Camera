@@ -45,7 +45,8 @@ object AlertInbox {
         if (times.isEmpty()) return
         val sp = sp(ctx)
         val old = sp.getString("times:$cam", "")!!.split(',').mapNotNull { it.toLongOrNull() }.toSet()
-        val all = (old + times).sorted().takeLast(30)
+        // the same event can come with a slightly different time (a push, then the live connection); motions are 5 s apart
+        val all = (old + times.filter { t -> t in old || old.none { Math.abs(it - t) < 2_500L } }).sorted().takeLast(30)
         if (all.toSet() == old) return
         sp.edit().putString("times:$cam", all.joinToString(",")).putLong("latest:$cam", all.last()).apply()
         if (times.any { it > seenAt(ctx, cam) }) changed()

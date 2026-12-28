@@ -154,7 +154,8 @@ object CameraLink {
                 // its picture first (alerts and Activity on the other phones show it), then the clip's event
                 val pic = try { com.motioncam.ClipThumbs.load(c, clip) } catch (_: Exception) { null }
                 if (pic != null) try { ClipThumbStore.publish(c, clip.name, pic) } catch (_: Exception) {}
-                event(c, "clip", "Clip of ${sec}s saved", JSONObject().put("name", clip.name).put("dur", ms).put("folders", folders))
+                event(c, "clip", "Clip of ${sec}s saved", JSONObject().put("name", clip.name).put("dur", ms).put("folders", folders)
+                    .apply { motionOf(clip).let { if (it > 0) put("mt", it) } })
                 // the camera's card on Home: this clip's peak-motion frame
                 if (System.currentTimeMillis() - lastCardAt > 60_000L) pic?.let { bmp ->
                     lastCardAt = System.currentTimeMillis()
@@ -247,6 +248,14 @@ object CameraLink {
     const val BURST_AFTER = 20
     private const val SAME_MOTION_MS = 5_000L
 
+    /** When the recording under way began, and each recent motion: its recording's start → the motion event's (server) time. */
+    @Volatile private var recordingFrom = 0L
+    private val rounds = ArrayDeque<Pair<Long, Long>>()
+
+    /** The time of the motion event that [clip] was recorded for (0 = it had none of its own: the same motion going on, a busy hour). */
+    private fun motionOf(clip: com.motioncam.Clip): Long =
+        synchronized(rounds) { rounds.lastOrNull { Math.abs(it.first - clip.startMs) < 1500 }?.second ?: 0L }
+
     fun event(ctx: Context, type: String, text: String, extra: JSONObject? = null) {
         if (!running) return
         val now = System.currentTimeMillis()
@@ -260,6 +269,7 @@ object CameraLink {
                 if (hourCount > BURST_AFTER) { clipToBurst = true; addToBurst(ctx, null); dayCount(ctx, "m"); return }
             }
             clipToBurst = false
+            synchronized(rounds) { rounds.addLast(recordingFrom to now + Live.serverOffset); while (rounds.size > 10) rounds.removeFirst() }
         }
         if (type == "clip" && clipToBurst) { synchronized(this) { if (burst != null) { addToBurst(ctx, extra); return } } }
         val d = (extra ?: JSONObject()).put("type", type).put("text", text)
@@ -337,7 +347,7 @@ object CameraLink {
         val prev = last
         last = s
         if (prev != null) {
-            if (prev.mode != Mode.RECORDING && s.mode == Mode.RECORDING) event(ctx, "motion", "Motion detected")
+            if (prev.mode != Mode.RECORDING && s.mode == Mode.RECORDING) { recordingFrom = s.recordingSinceWall; event(ctx, "motion", "Motion detected") }
             // the "clip" event itself is sent once the clip is saved (clipSaved), with its name, so alerts can open it
             if (prev.mode == Mode.RECORDING && s.mode != Mode.RECORDING && prev.recordingSinceWall > 0)
                 lastClipMs = System.currentTimeMillis() - prev.recordingSinceWall

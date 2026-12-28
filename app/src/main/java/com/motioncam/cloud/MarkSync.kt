@@ -221,8 +221,11 @@ object MarkSync {
         return r
     }
 
-    /** Opens the space's store and existing clip names, then syncs (network; blocking). */
-    fun syncNow(ctx: Context, space: String): Result {
+    /**
+     * Opens the space's store and existing clip names, then syncs (network; blocking). [recent]: only to look, so a folder
+     * listed a moment ago will do (never before deleting anything).
+     */
+    fun syncNow(ctx: Context, space: String, recent: Boolean = false): Result {
         if (space.startsWith("b:")) {
             val kind = Dest.of(space.substring(2)) ?: throw CloudException("Unknown destination", CloudException.Kind.OTHER)
             val cfg = CloudConfig(ctx, kind)
@@ -235,7 +238,7 @@ object MarkSync {
         val src = RemoteSources.get(ctx, space.substring(2)) ?: throw CloudException("Folder removed", CloudException.Kind.NOT_FOUND)
         val existing = RemoteRepo.cached(ctx, src).map { it.name }.toSet()
         val shared = com.motioncam.remote.SharedSync.sharedMarks(com.motioncam.remote.SharedSync.view(ctx, src.id))
-        return RemoteSources.reader(ctx, src).use { r -> sync(ctx, space, r.markStore(src.folderId), existing, shared) }
+        return RemoteSources.reader(ctx, src).use { r -> sync(ctx, space, r.markStore(src.folderId, recent), existing, shared) }
     }
 
     /**
@@ -326,7 +329,7 @@ object MarkSync {
             if (onlyLook && !com.motioncam.MotionCamApp.inUse) return@postDelayed
             if (!online(app)) return@postDelayed
             try {
-                val r = syncNow(app, space)
+                val r = syncNow(app, space, recent = onlyLook)
                 onSynced?.invoke(space)
                 if (space.startsWith("r:") && r.overridden.isNotEmpty()) RemoteRepo.keepOverridden(app, space.substring(2), r.overridden)
             } catch (_: Exception) {}

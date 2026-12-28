@@ -88,9 +88,9 @@ object RemoteRepo {
 
     private fun list(ctx: Context, src: RemoteSource): List<Clip> {
         val (clipFiles, thumbFiles) = RemoteSources.reader(ctx, src).use { r ->
-            val all = r.list(src.folderId)
+            val (all, subs) = r.read(src.folderId)
             val tf = try {
-                r.listFolders(src.folderId).firstOrNull { it.name == THUMB_FOLDER }?.let { r.list(it.id) } ?: emptyList()
+                subs.firstOrNull { it.name == THUMB_FOLDER }?.let { r.list(it.id) } ?: emptyList()
             } catch (e: CloudException) { if (e.kind == CloudException.Kind.AUTH) throw e; emptyList() }
             Pair(all.filter { isOurClip(it.name) }, tf.filter { it.name.endsWith(".jpg") })
         }

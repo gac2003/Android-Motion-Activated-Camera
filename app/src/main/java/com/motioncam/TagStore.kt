@@ -143,7 +143,7 @@ object TagStore {
         val box = synchronized(this) { outbox(ctx, src.id) }
         val sent = box.length()
         val map = RemoteSources.reader(ctx, src).use { r ->
-            val tf = r.tagFiles(src.folderId)
+            val tf = r.tagFiles(src.folderId, recent = true)
             val dev = Device.id(ctx)
             for (i in 0 until box.length()) {
                 val o = box.optJSONObject(i) ?: continue

@@ -61,9 +61,10 @@ interface MarkStore {
     fun forget(clip: String) {}
 
     companion object {
-        fun forProvider(p: CloudProvider, folder: String): MarkStore = when (p) {
-            is DriveProvider -> DriveMarks(p, folder)
-            else -> FileMarks(p, folder, writable = p !is DropboxLinkProvider)
+        /** [recent]: only to look, right after the folder was listed (see [Recent]). */
+        fun forProvider(p: CloudProvider, folder: String, recent: Boolean = false): MarkStore = when (p) {
+            is DriveProvider -> DriveMarks(p, folder, recent)
+            else -> FileMarks(p, folder, writable = p !is DropboxLinkProvider, recent = recent)
         }
 
         // shared encoding of a mark's details
@@ -103,14 +104,16 @@ interface MarkStore {
  * "mk_<device>" = "<time>|<m or ->|<device name␟collections…>" and "ovr" = "<time>|<device name>".
  * Each property is limited to 124 bytes (key + value).
  */
-class DriveMarks(private val p: DriveProvider, private val folder: String) : MarkStore {
+class DriveMarks(private val p: DriveProvider, private val folder: String, private val recent: Boolean = false) : MarkStore {
     override val writable = true
     private var ids = HashMap<String, String>()   // clip name -> file id
 
-    override fun load(): Map<String, ClipMarks> {
+    override fun load(): Map<String, ClipMarks> = parse((if (recent) Recent.files(p, folder) else null) ?: p.list(folder))
+
+    private fun parse(files: List<RemoteFile>): Map<String, ClipMarks> {
         val out = HashMap<String, ClipMarks>()
         val ids2 = HashMap<String, String>()
-        for (f in p.list(folder)) {
+        for (f in files) {
             if (!isOurClip(f.name)) continue
             ids2[f.name] = f.id
             if (f.props.isEmpty()) continue
@@ -134,7 +137,7 @@ class DriveMarks(private val p: DriveProvider, private val folder: String) : Mar
 
     private fun id(clip: String): String? {
         ids[clip]?.let { return it }
-        load()
+        parse(p.list(folder))
         return ids[clip]
     }
 
@@ -168,13 +171,13 @@ class DriveMarks(private val p: DriveProvider, private val folder: String) : Mar
  *   mark:     <clip without .mp4>~m~<device>~<time>~<m or ->~<base64 details>
  *   override: <clip without .mp4>~o~<time>~<base64 device name>
  */
-class FileMarks(private val p: CloudProvider, private val folder: String, override val writable: Boolean) : MarkStore {
+class FileMarks(private val p: CloudProvider, private val folder: String, override val writable: Boolean, private val recent: Boolean = false) : MarkStore {
     private var keepFolder: String? = null
     private var files: MutableList<RemoteFile>? = null
 
     private fun keep(create: Boolean): String? {
         keepFolder?.let { return it }
-        val f = p.listFolders(folder).firstOrNull { it.name == KEEP }
+        val f = Recent.sub(p, folder, KEEP, recent, create)
             ?: if (create && writable) p.createFolder(folder, KEEP) else return null
         keepFolder = f.id
         return f.id

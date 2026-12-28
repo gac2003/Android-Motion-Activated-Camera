@@ -61,6 +61,7 @@ class MotionCamApp : Application() {
         else if (started == 0 && CameraService.watching) { Live.cameraDuty = true; Live.refresh(this) }
         if (started == 0) {
             try { com.motioncam.remote.StreamCache.leave() } catch (_: Exception) {}   // clips fetched in advance: not any more
+            com.motioncam.cloud.Recent.changed()   // (frees its lists)
             BatteryLog.left(this)
         }
         // the disconnect goes out on the connection's own thread

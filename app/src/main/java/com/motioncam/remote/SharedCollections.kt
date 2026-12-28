@@ -278,7 +278,7 @@ object SharedSync {
         val src = RemoteSources.get(ctx, id) ?: return
         try {
             RemoteSources.reader(ctx, src).use { r ->
-                val files = r.collectionFiles(src.folderId)
+                val files = r.collectionFiles(src.folderId, recent = true)
                 migrate(ctx, id)
                 var cloud = files.load()
                 detectConflicts(ctx, id, cloud)

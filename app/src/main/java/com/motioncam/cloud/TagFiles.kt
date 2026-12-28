@@ -9,7 +9,7 @@ package com.motioncam.cloud
  * own files, so nothing overwrites anything. Removing a tag removes the entries this phone had seen, so a tag someone
  * added at the same moment survives ("add wins") — the same rules as shared collections.
  */
-class TagFiles(private val p: CloudProvider, private val folder: String, private val writable: Boolean) {
+class TagFiles(private val p: CloudProvider, private val folder: String, private val writable: Boolean, private val recent: Boolean = false) {
     class Entry(val clip: String, val tag: String, val file: RemoteFile)
 
     private var root: String? = null
@@ -17,7 +17,7 @@ class TagFiles(private val p: CloudProvider, private val folder: String, private
 
     private fun root(create: Boolean): String? {
         root?.let { return it }
-        val f = p.listFolders(folder).firstOrNull { it.name == ROOT } ?: if (create && writable) p.createFolder(folder, ROOT) else return null
+        val f = Recent.sub(p, folder, ROOT, recent, create) ?: if (create && writable) p.createFolder(folder, ROOT) else return null
         root = f.id
         return f.id
     }

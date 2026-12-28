@@ -13,7 +13,7 @@ package com.motioncam.cloud
  * (clip + who + when), so a removal only removes the entries the phone had seen and a simultaneous
  * re-add survives ("add wins").
  */
-class CollectionFiles(private val p: CloudProvider, private val folder: String, val writable: Boolean) {
+class CollectionFiles(private val p: CloudProvider, private val folder: String, val writable: Boolean, private val recent: Boolean = false) {
 
     class Entry(val clip: String, val device: String, val at: Long, val deviceName: String, val file: String)
     class Col(val id: String, var folderId: String?) {
@@ -31,7 +31,7 @@ class CollectionFiles(private val p: CloudProvider, private val folder: String, 
 
     private fun root(create: Boolean): String? {
         root?.let { return it }
-        val f = p.listFolders(folder).firstOrNull { it.name == ROOT } ?: if (create && writable) p.createFolder(folder, ROOT) else return null
+        val f = Recent.sub(p, folder, ROOT, recent, create) ?: if (create && writable) p.createFolder(folder, ROOT) else return null
         root = f.id
         return f.id
     }

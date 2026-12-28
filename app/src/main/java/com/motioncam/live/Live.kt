@@ -503,6 +503,7 @@ object Live {
         // only connected to look for missed alerts: no folder reads with nobody looking (the signal comes again when opened)
         if (bgCheck && !com.motioncam.MotionCamApp.foreground && !cameraActive) return
         val what = s.child("what").value as? String ?: ""
+        com.motioncam.cloud.Recent.changed()   // another phone changed it: nothing read before counts
         // when it changed (this phone's clock): every folder's last signal arrives again each time MotionCam connects, and
         // a folder read since then has nothing new (each read lists the whole folder, its tags, marks and collections).
         // 30 s to spare: a listing takes a while, and only what was there when it started is in it

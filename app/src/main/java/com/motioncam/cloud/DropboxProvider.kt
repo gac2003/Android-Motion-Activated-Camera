@@ -10,10 +10,10 @@ import java.util.TimeZone
  * Uses a long-lived refresh token from the PKCE sign-in (no app secret).
  */
 class DropboxProvider(private val appKey: String, private val refreshToken: String) : CloudProvider {
-    private var access: String? = null
-    private var accessExp = 0L
 
     companion object {
+        /** Signed-in accounts: refresh token → (access token, until). */
+        private val TOKENS = HashMap<String, Pair<String, Long>>()
         /** The Dropbox app's key, set when building (credentials.properties or CI variables; see SETUP.md). */
         val APP_KEY: String = com.motioncam.BuildConfig.DROPBOX_APP_KEY
         /** Dropbox is usable in this build. */
@@ -37,27 +37,30 @@ class DropboxProvider(private val appKey: String, private val refreshToken: Stri
         }
     }
 
-    @Synchronized
-    internal fun token(): String {
+    /** Signed in once per account, not once per connection (each step of reading a folder makes its own). */
+    internal fun token(): String { synchronized(TOKENS) {
         val now = System.currentTimeMillis()
-        access?.let { if (now < accessExp - 60_000) return it }
+        TOKENS[refreshToken]?.let { (t, until) -> if (now < until - 60_000) return t }
         val r = Http.request("POST", "https://api.dropboxapi.com/oauth2/token",
             mapOf("Content-Type" to "application/x-www-form-urlencoded"),
             body = Http.form("grant_type" to "refresh_token", "refresh_token" to refreshToken, "client_id" to appKey))
         if (r.code == 400 || r.code == 401) throw CloudException("Dropbox sign-in expired — reconnect", CloudException.Kind.AUTH)
         if (!r.ok) Http.fail(r, "Dropbox token")
         val o = JSONObject(r.body)
-        access = o.getString("access_token")
-        accessExp = now + o.optLong("expires_in", 14_400) * 1000
-        return access!!
-    }
+        val t = o.getString("access_token")
+        TOKENS[refreshToken] = Pair(t, now + o.optLong("expires_in", 14_400) * 1000)
+        return t
+    } }
+
+    /** Dropbox refused the token: the next request signs in again. */
+    private fun forgetToken() { synchronized(TOKENS) { TOKENS.remove(refreshToken) } }
 
     internal fun rpc(endpoint: String, args: JSONObject?, what: String): JSONObject {
         repeat(2) { attempt ->
             val r = Http.request("POST", "https://api.dropboxapi.com/2/$endpoint",
                 mapOf("Authorization" to "Bearer ${token()}", "Content-Type" to "application/json"),
                 body = (args?.toString() ?: "null").toByteArray())
-            if (r.code == 401 && attempt == 0) { access = null; return@repeat }
+            if (r.code == 401 && attempt == 0) { forgetToken(); return@repeat }
             if (!r.ok) fail(r, what)
             return if (r.body.isBlank() || r.body == "null") JSONObject() else JSONObject(r.body)
         }
@@ -80,21 +83,27 @@ class DropboxProvider(private val appKey: String, private val refreshToken: Stri
         return o.optString("email").takeIf { it.isNotEmpty() } ?: o.optJSONObject("name")?.optString("display_name") ?: "Dropbox account"
     }
 
-    override fun listFolders(parent: String?): List<RemoteFolder> =
-        listAll(parent ?: "").filter { it.optString(".tag") == "folder" }
-            .map { RemoteFolder(it.getString("path_display"), it.getString("name")) }.sortedBy { it.name.lowercase() }
+    override val key get() = "dropbox:" + refreshToken.hashCode()
+
+    private fun foldersOf(l: List<JSONObject>) = l.filter { it.optString(".tag") == "folder" }
+        .map { RemoteFolder(it.getString("path_display"), it.getString("name")) }.sortedBy { it.name.lowercase() }
+    private fun filesOf(l: List<JSONObject>) = l.filter { it.optString(".tag") == "file" }.map {
+        RemoteFile(it.getString("path_display"), it.getString("name"), it.optLong("size"), parseTime(it.optString("client_modified")))
+    }
+
+    override fun listFolders(parent: String?): List<RemoteFolder> = foldersOf(listAll(parent ?: ""))
+    // Dropbox always lists everything in a folder: one read has both
+    override fun listBoth(folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> = listAll(folder).let { Pair(filesOf(it), foldersOf(it)) }
 
     override fun createFolder(parent: String?, name: String): RemoteFolder {
         val path = (parent ?: "").trimEnd('/') + "/" + name
         val o = rpc("files/create_folder_v2", JSONObject().put("path", path).put("autorename", false), "Create folder")
+        Recent.changed()
         val m = o.optJSONObject("metadata")
         return RemoteFolder(m?.optString("path_display") ?: path, m?.optString("name") ?: name)
     }
 
-    override fun list(folder: String): List<RemoteFile> =
-        listAll(folder).filter { it.optString(".tag") == "file" }.map {
-            RemoteFile(it.getString("path_display"), it.getString("name"), it.optLong("size"), parseTime(it.optString("client_modified")))
-        }
+    override fun list(folder: String): List<RemoteFile> = filesOf(listAll(folder))
 
     private fun listAll(path: String): List<JSONObject> {
         val out = ArrayList<JSONObject>()
@@ -191,7 +200,7 @@ class DropboxProvider(private val appKey: String, private val refreshToken: Stri
             try {
                 return Http.download("https://content.dropboxapi.com/2/$endpoint", h, what).second
             } catch (e: CloudException) {
-                if (e.kind == CloudException.Kind.AUTH && attempt == 0 && !(e.message ?: "").contains("missing_scope")) { synchronized(this) { access = null }; return@repeat }
+                if (e.kind == CloudException.Kind.AUTH && attempt == 0 && !(e.message ?: "").contains("missing_scope")) { forgetToken(); return@repeat }
                 if ((e.message ?: "").contains("missing_scope")) throw CloudException(
                     "$what: this Dropbox sign-in is missing a permission. Disconnect and connect Dropbox again.", CloudException.Kind.AUTH)
                 if ((e.message ?: "").contains("HTTP 409") && (e.message ?: "").contains("not_found")) throw CloudException("$what: not found", CloudException.Kind.NOT_FOUND)

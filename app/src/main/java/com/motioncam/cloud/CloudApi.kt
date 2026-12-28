@@ -84,6 +84,10 @@ interface CloudProvider : java.io.Closeable {
     fun createFolder(parent: String?, name: String): RemoteFolder
     /** Files (not folders) directly inside [folder]. */
     fun list(folder: String): List<RemoteFile>
+    /** Both at once, in one read where the service can. */
+    fun listBoth(folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> = Pair(list(folder), listFolders(folder))
+    /** The account or server, so that [Recent] never mixes two of them up ("" = nothing is remembered). */
+    val key: String get() = ""
     fun quota(folder: String): Quota?
     /**
      * Uploads [src] as [name] into [folder]. [resume] is state saved by a previous attempt (or null);
@@ -129,4 +133,39 @@ fun parseThumbName(name: String): Pair<String, Long>? {
 fun bytesSource(b: ByteArray) = object : UploadSource {
     override val size = b.size.toLong()
     override fun open(offset: Long): InputStream = java.io.ByteArrayInputStream(b, offset.toInt(), (b.size - offset).toInt())
+}
+
+/**
+ * A folder read a moment ago, for the steps that follow a listing within seconds (its collections, tags and marks). Each
+ * used to read the folder again: just to find its subfolder, or (Google Drive's marks) for the very same list of clips.
+ * Only for looking: whatever deletes, cleans up or creates something reads the folder itself.
+ */
+object Recent {
+    private const val KEEP_MS = 20_000L
+    private class Kept(val at: Long, val files: List<RemoteFile>, val folders: List<RemoteFolder>)
+    private val kept = java.util.concurrent.ConcurrentHashMap<String, Kept>()
+    @Volatile private var changedAt = 0L
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+
+    /** Reads the folder now, and remembers it. */
+    fun read(p: CloudProvider, folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> {
+        val at = now()
+        val r = p.listBoth(folder)
+        if (p.key.isNotEmpty()) { kept.values.removeAll { now() - it.at >= KEEP_MS }; kept[p.key + "|" + folder] = Kept(at, r.first, r.second) }
+        return r
+    }
+
+    private fun get(p: CloudProvider, folder: String): Kept? =
+        if (p.key.isEmpty()) null else kept[p.key + "|" + folder]?.takeIf { it.at > changedAt && now() - it.at < KEEP_MS }
+
+    fun files(p: CloudProvider, folder: String): List<RemoteFile>? = get(p, folder)?.files
+
+    /** The subfolder [name]; [recent]: may be known from a moment ago (never when it would be created if it's missing). */
+    fun sub(p: CloudProvider, folder: String, name: String, recent: Boolean, create: Boolean): RemoteFolder? {
+        val known = if (recent) get(p, folder)?.folders else null
+        return known?.firstOrNull { it.name == name } ?: if (known == null || create) p.listFolders(folder).firstOrNull { it.name == name } else null
+    }
+
+    /** This phone changed something in the cloud, or another one says it did: what was read before (or is being read) is out of date. */
+    fun changed() { changedAt = now(); kept.clear() }
 }

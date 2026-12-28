@@ -123,7 +123,17 @@ class FtpProvider(
     override fun listFolders(parent: String?): List<RemoteFolder> {
         connect()
         val dir = parent ?: (Regex("\"(.*)\"").find(cmd("PWD").text)?.groupValues?.get(1) ?: "/")
-        return mlsd(dir).filter { it[0] == "dir" }.map { RemoteFolder(path(dir, it[1] as String), it[1] as String) }.sortedBy { it.name.lowercase() }
+        return foldersOf(dir, mlsd(dir))
+    }
+
+    override val key get() = "ftp:$user@$host:$port"
+    private fun foldersOf(dir: String, l: List<Array<Any>>) =
+        l.filter { it[0] == "dir" }.map { RemoteFolder(path(dir, it[1] as String), it[1] as String) }.sortedBy { it.name.lowercase() }
+    private fun filesOf(dir: String, l: List<Array<Any>>) =
+        l.filter { it[0] == "file" }.map { RemoteFile(path(dir, it[1] as String), it[1] as String, it[2] as Long, it[3] as Long) }
+    override fun listBoth(folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> {
+        connect()
+        return mlsd(folder).let { Pair(filesOf(folder, it), foldersOf(folder, it)) }
     }
 
     override fun createFolder(parent: String?, name: String): RemoteFolder {
@@ -131,6 +141,7 @@ class FtpProvider(
         val dir = parent ?: (Regex("\"(.*)\"").find(cmd("PWD").text)?.groupValues?.get(1) ?: "/")
         val p = path(dir, name)
         val r = cmd("MKD $p")
+        Recent.changed()
         if (r.code != 257 && r.code != 550) expect(r, 257, what = "Create folder")
         return RemoteFolder(p, name)
     }
@@ -177,9 +188,7 @@ class FtpProvider(
 
     override fun list(folder: String): List<RemoteFile> {
         connect()
-        return mlsd(folder).filter { it[0] == "file" }.map {
-            RemoteFile(path(folder, it[1] as String), it[1] as String, it[2] as Long, it[3] as Long)
-        }
+        return filesOf(folder, mlsd(folder))
     }
 
     override fun quota(folder: String): Quota? = null   // FTP has no standard way to read free space

@@ -33,16 +33,17 @@ class DropboxLinkProvider(private val dbx: DropboxProvider, private val link: St
         return out
     }
 
-    override fun listFolders(parent: String?): List<RemoteFolder> {
-        val p = parent ?: ""
-        return listAll(p).filter { it.optString(".tag") == "folder" }
-            .map { RemoteFolder(p.trimEnd('/') + "/" + it.getString("name"), it.getString("name")) }.sortedBy { it.name.lowercase() }
+    override val key get() = "dropboxlink:$link"
+
+    private fun foldersOf(p: String, l: List<JSONObject>) = l.filter { it.optString(".tag") == "folder" }
+        .map { RemoteFolder(p.trimEnd('/') + "/" + it.getString("name"), it.getString("name")) }.sortedBy { it.name.lowercase() }
+    private fun filesOf(p: String, l: List<JSONObject>) = l.filter { it.optString(".tag") == "file" }.map {
+        RemoteFile(p.trimEnd('/') + "/" + it.getString("name"), it.getString("name"), it.optLong("size"), parseTime(it.optString("client_modified")))
     }
 
-    override fun list(folder: String): List<RemoteFile> =
-        listAll(folder).filter { it.optString(".tag") == "file" }.map {
-            RemoteFile(folder.trimEnd('/') + "/" + it.getString("name"), it.getString("name"), it.optLong("size"), parseTime(it.optString("client_modified")))
-        }
+    override fun listFolders(parent: String?): List<RemoteFolder> = foldersOf(parent ?: "", listAll(parent ?: ""))
+    override fun list(folder: String): List<RemoteFile> = filesOf(folder, listAll(folder))
+    override fun listBoth(folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> = listAll(folder).let { Pair(filesOf(folder, it), foldersOf(folder, it)) }
 
     override fun open(file: RemoteFile, offset: Long): InputStream =
         dbx.content("sharing/get_shared_link_file", linkArg().put("path", file.id), offset, "Download")

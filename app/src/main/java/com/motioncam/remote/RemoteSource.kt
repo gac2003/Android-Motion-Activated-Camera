@@ -68,19 +68,21 @@ class RemoteReader(private val p: CloudProvider) : java.io.Closeable {
     fun test(): String = p.test()
     fun listFolders(parent: String?): List<RemoteFolder> = p.listFolders(parent)
     fun list(folder: String): List<RemoteFile> = p.list(folder)
+    /** Files and subfolders, remembered for the steps right after (see [com.motioncam.cloud.Recent]). */
+    fun read(folder: String) = com.motioncam.cloud.Recent.read(p, folder)
     fun open(file: RemoteFile, offset: Long): InputStream = p.open(file, offset)
     fun serviceThumbnail(file: RemoteFile): ByteArray? = p.serviceThumbnail(file)
     /**
      * Protection marks of the folder. This is the one thing a remote folder may change: tiny marks (Drive: hidden
      * properties; others: files in ".keep"), never the clips. Read-only for a Dropbox viewer link.
      */
-    fun markStore(folder: String): com.motioncam.cloud.MarkStore = com.motioncam.cloud.MarkStore.forProvider(p, folder)
+    fun markStore(folder: String, recent: Boolean = false): com.motioncam.cloud.MarkStore = com.motioncam.cloud.MarkStore.forProvider(p, folder, recent)
     /** Deletes a file — only used for "Delete from cloud" that the user confirmed (refused by a viewer link). */
     fun delete(folder: String, file: RemoteFile) = p.delete(folder, file)
     /** Shared collections of the folder (read-only for a Dropbox viewer link). */
-    fun collectionFiles(folder: String) = com.motioncam.cloud.CollectionFiles(p, folder, writable = p !is DropboxLinkProvider)
+    fun collectionFiles(folder: String, recent: Boolean = false) = com.motioncam.cloud.CollectionFiles(p, folder, writable = p !is DropboxLinkProvider, recent = recent)
     /** The folder's clip tags (read-only for a Dropbox viewer link). */
-    fun tagFiles(folder: String) = com.motioncam.cloud.TagFiles(p, folder, writable = p !is DropboxLinkProvider)
+    fun tagFiles(folder: String, recent: Boolean = false) = com.motioncam.cloud.TagFiles(p, folder, writable = p !is DropboxLinkProvider, recent = recent)
     /** Creates a folder (only when adding a folder: "New folder here"; refused by a viewer link). */
     fun createFolder(parent: String?, name: String): RemoteFolder = p.createFolder(parent, name)
     /** Dropbox link only: the shared folder's name. */

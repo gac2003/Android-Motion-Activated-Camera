@@ -53,14 +53,23 @@ class DriveProvider(private val accessToken: () -> String, private val invalidat
         val body = JSONObject().put("name", name).put("mimeType", folderMime)
         if (parent != null) body.put("parents", JSONArray().put(parent))
         val o = call("POST", "$api/files?fields=id,name", body, "Create folder")
+        Recent.changed()
         return RemoteFolder(o.getString("id"), o.getString("name"))
     }
 
+    override val key get() = "drive"   // folder ids are unique across accounts
+
     override fun list(folder: String): List<RemoteFile> =
-        pages("'$folder' in parents and trashed=false and mimeType!='$folderMime'", "files(id,name,size,createdTime,thumbnailLink,appProperties)").map {
-            RemoteFile(it.getString("id"), it.getString("name"), it.optString("size", "0").toLongOrNull() ?: 0L,
-                parseTime(it.optString("createdTime")), it.optString("thumbnailLink").ifEmpty { null }, props(it.optJSONObject("appProperties")))
-        }
+        pages("'$folder' in parents and trashed=false and mimeType!='$folderMime'", "files(id,name,size,createdTime,thumbnailLink,appProperties)").map { file(it) }
+
+    override fun listBoth(folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> {
+        val (dirs, files) = pages("'$folder' in parents and trashed=false", "files(id,name,mimeType,size,createdTime,thumbnailLink,appProperties)")
+            .partition { it.optString("mimeType") == folderMime }
+        return Pair(files.map { file(it) }, dirs.map { RemoteFolder(it.getString("id"), it.getString("name")) }.sortedBy { it.name.lowercase() })
+    }
+
+    private fun file(it: JSONObject) = RemoteFile(it.getString("id"), it.getString("name"), it.optString("size", "0").toLongOrNull() ?: 0L,
+        parseTime(it.optString("createdTime")), it.optString("thumbnailLink").ifEmpty { null }, props(it.optJSONObject("appProperties")))
 
     private fun props(o: JSONObject?): Map<String, String> {
         if (o == null) return emptyMap()
@@ -84,6 +93,7 @@ class DriveProvider(private val accessToken: () -> String, private val invalidat
                 mapOf("Authorization" to "Bearer $tok", "Content-Type" to "application/json; charset=UTF-8", "X-HTTP-Method-Override" to "PATCH"),
                 body = body)
             if (r.code == 401 && attempt == 0) { invalidate(tok); return@repeat }
+            Recent.changed()
             if (!r.ok) Http.fail(r, "Save mark")
             return
         }
@@ -228,6 +238,7 @@ class DriveProvider(private val accessToken: () -> String, private val invalidat
     override fun delete(folder: String, file: RemoteFile) {
         val tok = accessToken()
         val r = Http.request("DELETE", "$api/files/${file.id}", mapOf("Authorization" to "Bearer $tok"))
+        Recent.changed()
         if (r.code == 404) return
         if (r.code == 401) { invalidate(tok); throw CloudException("Sign-in expired", CloudException.Kind.NETWORK) }
         if (!r.ok) Http.fail(r, "Delete")

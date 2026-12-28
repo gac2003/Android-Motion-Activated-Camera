@@ -76,7 +76,17 @@ class SftpProvider(
     override fun createFolder(parent: String?, name: String): RemoteFolder = op("Create folder") { c ->
         val p = path(parent ?: c.pwd(), name)
         try { c.mkdir(p) } catch (e: SftpException) { if (e.id != ChannelSftp.SSH_FX_FAILURE) throw e }   // exists
+        Recent.changed()
         RemoteFolder(p, name)
+    }
+
+    override val key get() = "sftp:$user@$host:$port"
+
+    override fun listBoth(folder: String): Pair<List<RemoteFile>, List<RemoteFolder>> = op("List folder") { c ->
+        @Suppress("UNCHECKED_CAST")
+        val l = c.ls(folder) as java.util.Vector<ChannelSftp.LsEntry>
+        Pair(l.filter { !it.attrs.isDir }.map { RemoteFile(path(folder, it.filename), it.filename, it.attrs.size, it.attrs.mTime * 1000L) },
+            l.filter { it.attrs.isDir && it.filename != "." && it.filename != ".." }.map { RemoteFolder(path(folder, it.filename), it.filename) }.sortedBy { it.name.lowercase() })
     }
 
     override fun list(folder: String): List<RemoteFile> = op("List folder") { c ->

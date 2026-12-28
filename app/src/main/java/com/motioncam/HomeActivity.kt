@@ -492,6 +492,15 @@ object CardPictures {
         for (cam in cams) if (!listeners.containsKey(cam)) {
             val l = object : com.google.firebase.database.ValueEventListener {
                 override fun onDataChange(s: com.google.firebase.database.DataSnapshot) {
+                    // only its time is followed: opening Home again doesn't download the same picture again
+                    val t = (s.value as? Number)?.toLong() ?: return
+                    if (seen[cam] == t || !listeners.containsKey(cam)) return
+                    Live.ref(ctx, "cams/$cam/thumb")?.addListenerForSingleValueEvent(object : com.google.firebase.database.ValueEventListener {
+                        override fun onDataChange(s: com.google.firebase.database.DataSnapshot) = show(cam, s)
+                        override fun onCancelled(e: com.google.firebase.database.DatabaseError) {}
+                    })
+                }
+                private fun show(cam: String, s: com.google.firebase.database.DataSnapshot) {
                     val t = (s.child("t").value as? Number)?.toLong() ?: return
                     if (seen[cam] == t) return
                     val at = (s.child("at").value as? Number)?.toLong() ?: t
@@ -511,13 +520,13 @@ object CardPictures {
                 }
                 override fun onCancelled(e: com.google.firebase.database.DatabaseError) {}
             }
-            Live.ref(ctx, "cams/$cam/thumb")?.addValueEventListener(l)
+            Live.ref(ctx, "cams/$cam/thumb/t")?.addValueEventListener(l)
             listeners[cam] = l
         }
     }
 
     fun stop(ctx: android.content.Context) {
-        for ((cam, l) in listeners) Live.ref(ctx, "cams/$cam/thumb")?.removeEventListener(l)
+        for ((cam, l) in listeners) Live.ref(ctx, "cams/$cam/thumb/t")?.removeEventListener(l)
         listeners.clear()
     }
 }

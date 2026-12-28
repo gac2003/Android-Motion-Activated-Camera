@@ -42,7 +42,6 @@ data class Status(
     val format: String = "",
     val recordingSinceWall: Long = 0,
     val lastMotionWall: Long = 0,
-    val motionBlocks: Int = 0,
     val batteryPct: Int = -1,
     val tempC: Float = 0f,
     val charging: Boolean = false,
@@ -186,7 +185,6 @@ class CameraEngine(private val ctx: Context, private val prefs: Prefs) {
     private var zonesSrc: String? = null
     private var zonesCrop: android.graphics.RectF? = null
     private var zoneBlocks: BooleanArray? = null
-    @Volatile private var motionBlocks = 0
     @Volatile private var lastFrameAt = SystemClock.elapsedRealtime()
     @Volatile private var lastMotionElapsed = 0L
     @Volatile private var lastMotionWall = 0L
@@ -1030,10 +1028,10 @@ class CameraEngine(private val ctx: Context, private val prefs: Prefs) {
         val hw = hwPreview && sessionSt != null && sessionSt === previewSt
         val motionDue = (monitoringNow || showMotion) && now - lastMotionRun >= (if (m == Mode.RECORDING && !showMotion) 250 else 125)
         // the light meter: for this phone's EV display, and for viewers watching it live (their EV display)
-        val meterDue = (sink != null || FrameHub.clients > 0) && now - lastMeter >= 250
+        val meterDue = (sink != null || FrameHub.clients > 0) && now - lastMeter >= (if (sink != null) 250 else 1000)
         val overlayWanted = sink != null && (!hw || peaking || showMotion || showThumb)
         val overlayDue = overlayWanted && now - lastOverlayRun >= (if (hw) 100 else 66)
-        val jpegDue = FrameHub.clients > 0 && now - lastJpegRun >= 200
+        val jpegDue = FrameHub.wanted && now - lastJpegRun >= 200
 
         if (sink != null && !overlayWanted && overlayShown) { overlayShown = false; sink(null) }
         if (!motionDue && !overlayDue && !jpegDue && !meterDue) return
@@ -1067,7 +1065,6 @@ class CameraEngine(private val ctx: Context, private val prefs: Prefs) {
             val largest = detector.analyze(f, prefs.sensitivity, prefs.lightFilter, zoneBlocks)
             // a clip is recording: this moment is a candidate for its picture
             if (m == Mode.RECORDING) try { thumbCandidate(f, now, cr) } catch (_: Exception) {}
-            motionBlocks = largest
             val need = max(1, ceil(prefs.minAreaPct / 100f * MotionDetector.N).toInt())
             val hit = largest >= need
             consecutive = if (hit) consecutive + 1 else 0
@@ -1259,7 +1256,6 @@ class CameraEngine(private val ctx: Context, private val prefs: Prefs) {
                 format = (if (cropRect != null) "${Crop.label(encodeSize, recordRotation())} crop of " else "") + "${recordSize.width}x${recordSize.height} @ $effectiveFps fps",
                 recordingSinceWall = if (mode == Mode.RECORDING) recordStartedWall else 0,
                 lastMotionWall = lastMotionWall,
-                motionBlocks = motionBlocks,
                 batteryPct = bat.pct,
                 tempC = bat.tempC,
                 charging = bat.charging,

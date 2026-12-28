@@ -125,21 +125,16 @@ class WebServer(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private fun snapshot(out: OutputStream) {
-        FrameHub.clients++
-        try {
-            val after = FrameHub.currentSeq()
-            val f = FrameHub.waitNext(after, 4000)?.second ?: FrameHub.latest()
-            if (f == null) { text(out, 503, "Service Unavailable", "text/plain", "No frame yet"); return }
-            out.write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${f.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
-            out.write(f)
-            out.flush()
-        } finally { FrameHub.clients-- }
+        val f = FrameHub.fresh(4000) ?: FrameHub.latest()
+        if (f == null) { text(out, 503, "Service Unavailable", "text/plain", "No frame yet"); return }
+        out.write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${f.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
+        out.write(f)
+        out.flush()
     }
 
     private fun stream(out: OutputStream) {
         out.write("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
-        FrameHub.clients++
-        try {
+        FrameHub.asClient {
             var seq = 0L
             while (running) {
                 val f = FrameHub.waitNext(seq, 5000) ?: continue
@@ -149,7 +144,7 @@ class WebServer(private val ctx: Context, private val prefs: Prefs) {
                 out.write("\r\n".toByteArray())
                 out.flush()
             }
-        } finally { FrameHub.clients-- }
+        }
     }
 
     private fun statusJson(): String {

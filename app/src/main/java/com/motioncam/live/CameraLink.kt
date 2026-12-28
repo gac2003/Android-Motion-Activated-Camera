@@ -222,7 +222,8 @@ object CameraLink {
             val c = app ?: return
             if (!running) return
             if (Prefs(c).cardSnapshot && CameraService.watching) Thread {
-                try { FrameHub.latest()?.let { cardPicture(c, it, System.currentTimeMillis()) } } catch (_: Exception) {}
+                // taken now: the last picture made could be from whenever someone last watched
+                try { FrameHub.fresh(4000)?.let { cardPicture(c, it, System.currentTimeMillis()) } } catch (_: Exception) {}
             }.start()
             main.postDelayed(this, 15 * 60_000L)
         }
@@ -594,22 +595,18 @@ object CameraLink {
         // the app), and close it again when they stop. While monitoring this changes nothing.
         main.post { try { EngineHost.acquire(ctx, "live") } catch (_: Exception) {} }
         val t = Thread {
-            FrameHub.clients++
-            try {
-                var seq = FrameHub.currentSeq()
+            try { FrameHub.asClient {
                 while (running && liveThread === Thread.currentThread()) {
                     // a viewer that vanished without saying so (its entry wasn't removed): stop sending to nobody
                     if (newestWatch < Live.now() - 45_000L) { main.post { watchers = emptyList(); stopLive(); Live.notifyChanged() }; break }
-                    val f = FrameHub.waitNext(seq, 3000)
+                    val f = FrameHub.waitNext(FrameHub.currentSeq(), 3000)   // made now, not one from while we slept
                     if (f != null) {
-                        seq = f.first
                         path(ctx, "live")?.setValue(mapOf("at" to ServerValue.TIMESTAMP, "img" to LiveNet.sealBytes(ctx, f.second)))
                         liveValuesIfChanged(ctx)
                     }
                     Thread.sleep(2000)
                 }
-            } catch (_: InterruptedException) {
-            } finally { FrameHub.clients-- }
+            } } catch (_: InterruptedException) {}
         }
         liveThread = t
         t.isDaemon = true
@@ -643,16 +640,14 @@ object CameraLink {
             path(ctx, "snap/$id")?.setValue(mapOf("at" to ServerValue.TIMESTAMP, "err" to "PIN needed"))
             path(ctx, "snapReq/$id")?.removeValue(); return
         }
-        FrameHub.hq++
-        FrameHub.clients++
-        try {
+        FrameHub.asClient(highQuality = true) {
             var seq = FrameHub.currentSeq()
             var frame: ByteArray? = null
             repeat(2) { FrameHub.waitNext(seq, 4000)?.let { seq = it.first; frame = it.second } }   // the 2nd is surely high quality
             val f = frame ?: FrameHub.latest()
             if (f != null) path(ctx, "snap/$id")?.setValue(mapOf("at" to ServerValue.TIMESTAMP, "by" to by, "img" to LiveNet.sealBytes(ctx, f)))
             else path(ctx, "snap/$id")?.setValue(mapOf("at" to ServerValue.TIMESTAMP, "err" to "No frame (camera paused?)"))
-        } finally { FrameHub.hq--; FrameHub.clients-- }
+        }
         path(ctx, "snapReq/$id")?.removeValue()
     }
 

@@ -19,10 +19,26 @@ object FrameHub {
      */
     @Volatile var rtcSink: ((Int, Int, (org.webrtc.JavaI420Buffer) -> Unit, Int, Long) -> Unit)? = null
 
-    /** Number of connected MJPEG viewers. JPEGs are only produced while this is > 0. */
-    @Volatile var clients = 0
+    private val clientCount = java.util.concurrent.atomic.AtomicInteger()
+    private val hqCount = java.util.concurrent.atomic.AtomicInteger()
+    /** Number of connected picture viewers (counted safely: they come and go on threads of their own). */
+    val clients: Int get() = clientCount.get()
     /** A high-quality frame was asked for (live connection): full analysis resolution, high JPEG quality. */
-    @Volatile var hq = 0
+    val hq: Int get() = hqCount.get()
+
+    /** Counted as a viewer while [work] runs. */
+    fun <T> asClient(highQuality: Boolean = false, work: () -> T): T {
+        if (highQuality) hqCount.incrementAndGet()
+        clientCount.incrementAndGet()
+        try { return work() } finally { clientCount.decrementAndGet(); if (highQuality) hqCount.decrementAndGet() }
+    }
+
+    /**
+     * Someone is waiting for the next picture right now: only then is one made. A phone watching over the live
+     * connection takes one every 2 seconds, so making 5 a second for it was mostly for nobody.
+     */
+    @Volatile var wanted = false; private set
+    private var waiting = 0   // guarded by lock
 
     private val lock = Object()
     private var jpeg: ByteArray? = null
@@ -37,14 +53,20 @@ object FrameHub {
     fun waitNext(after: Long, timeoutMs: Long): Pair<Long, ByteArray>? {
         val end = System.currentTimeMillis() + timeoutMs
         synchronized(lock) {
-            while (seq <= after || jpeg == null) {
-                val left = end - System.currentTimeMillis()
-                if (left <= 0) return null
-                lock.wait(left)
-            }
-            return Pair(seq, jpeg!!)
+            waiting++; wanted = true
+            try {
+                while (seq <= after || jpeg == null) {
+                    val left = end - System.currentTimeMillis()
+                    if (left <= 0) return null
+                    lock.wait(left)
+                }
+                return Pair(seq, jpeg!!)
+            } finally { waiting--; wanted = waiting > 0 }
         }
     }
 
     fun currentSeq(): Long = synchronized(lock) { seq }
+
+    /** A picture taken from now on (never one from before), or null when the camera gives none in time. */
+    fun fresh(timeoutMs: Long): ByteArray? = asClient { waitNext(currentSeq(), timeoutMs)?.second }
 }

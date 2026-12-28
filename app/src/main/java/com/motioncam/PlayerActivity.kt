@@ -97,7 +97,8 @@ class PlayerActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             updatePosition()
-            ui.postDelayed(this, if (playing) 50 else 250)
+            // the strip and the time only move visibly while the controls are shown
+            ui.postDelayed(this, if (playing && !(full && chromeHidden)) 50 else 250)
         }
     }
 
@@ -666,6 +667,7 @@ class PlayerActivity : Activity() {
     private fun setChrome(show: Boolean) {
         if (show == !chromeHidden && (!show || topBar.alpha == 1f)) return
         chromeHidden = !show
+        if (show && visible) try { updatePosition() } catch (_: Exception) {}   // the time and the strip, at once
         for (v in listOf<View>(topBar, ctrls)) {
             if (v.visibility == View.GONE) continue   // zoomed in: they stay hidden
             v.animate().cancel()
@@ -1134,16 +1136,19 @@ class PlayerActivity : Activity() {
         if (holdMs >= 0 && System.currentTimeMillis() - holdSince > 2500) holdMs = -1
         val pos = if (holdMs >= 0) holdMs.toInt() else curPos()
         strip.setPosition(pos.toLong())
-        stamp.text = stampFmt.format(Date(clips[i].startMs + pos))
+        stamp.put(stampFmt.format(Date(clips[i].startMs + pos)))
         val tags = TagStore.tagsOf(this, remote?.id, clips[i]).joinToString("  ") { "#$it" }
         if (tagLine.text.toString() != tags) { tagLine.text = tags; tagLine.visibility = if (tags.isEmpty()) View.GONE else View.VISIBLE }
         val c = clips[i]
         // full screen: the time is in the play pill, the clip count stays in the corner
         if (full && ::pillTime.isInitialized) {
-            info.text = "${i + 1}/${clips.size}"
-            pillTime.text = "${fmtDur(pos.toLong())} / ${fmtDur(c.durationMs)}"
-        } else info.text = "${i + 1}/${clips.size} · ${fmtDur(pos.toLong())}/${fmtDur(c.durationMs)}"   // compact: shares the bar
+            info.put("${i + 1}/${clips.size}")
+            pillTime.put("${fmtDur(pos.toLong())} / ${fmtDur(c.durationMs)}")
+        } else info.put("${i + 1}/${clips.size} · ${fmtDur(pos.toLong())}/${fmtDur(c.durationMs)}")   // compact: shares the bar
     }
+
+    /** Only when it changed: setting a text lays the screen out again, and this runs 20 times a second. */
+    private fun TextView.put(t: String) { if (text.toString() != t) text = t }
 
     private fun fmtDur(ms: Long): String { val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
 }

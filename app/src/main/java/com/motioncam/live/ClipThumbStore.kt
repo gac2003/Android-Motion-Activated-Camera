@@ -121,6 +121,8 @@ object ClipThumbStore {
         val k = "$cam/$name"
         // don't ask again and again for a picture that isn't there (an alert asks anyway: it may just be late)
         if (!forAlert && System.currentTimeMillis() - (missing[k] ?: 0L) < 5 * 60_000L) return null
+        // a list left with rows still waiting: they are asked for again when it is opened
+        if (!forAlert && !Live.connected()) return null
         val ref = Live.ref(ctx, "cams/$cam/clipThumbs/${key(name)}") ?: return null
         var snap: DataSnapshot? = null
         val done = CountDownLatch(1)
@@ -129,9 +131,10 @@ object ClipThumbStore {
             override fun onDataChange(s: DataSnapshot) { reached?.set(true); if (!forAlert || s.child("img").exists()) { snap = s; done.countDown() } }
             override fun onCancelled(e: DatabaseError) { done.countDown() }
         }
-        if (forAlert) ref.addValueEventListener(l) else ref.addListenerForSingleValueEvent(l)
+        // (always taken off again: a one-time read that got no answer stayed behind, and was fetched for nobody next time)
+        ref.addValueEventListener(l)
         try { done.await(waitMs, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
-        if (forAlert) try { ref.removeEventListener(l) } catch (_: Exception) {}
+        try { ref.removeEventListener(l) } catch (_: Exception) {}
         val s = snap ?: return null
         val sealed = s.child("img").value as? String
         if (sealed == null) { missing[k] = System.currentTimeMillis(); return null }

@@ -305,16 +305,25 @@ object MarkSync {
     // ------------------------------------------------------------------ background sync (debounced)
 
     private val handler by lazy { Handler(HandlerThread("marks").also { it.start() }.looper) }
-    private val pending = HashSet<String>()
+    /** Waiting syncs: space → only to look (nothing changed here that the folder must learn). */
+    private val pending = HashMap<String, Boolean>()
     /** The visible gallery redraws its badges after a background sync (called on the sync thread). */
     @Volatile var onSynced: ((String) -> Unit)? = null
 
-    /** Syncs [space] in the background a moment from now (several changes in a row become one sync). */
-    fun schedule(ctx: Context, space: String) {
+    /**
+     * Syncs [space] in the background a moment from now (several changes in a row become one sync). [look]: only to show
+     * the others' changes, so it is dropped when MotionCam is left meanwhile (a change made here is always sent).
+     */
+    fun schedule(ctx: Context, space: String, look: Boolean = false) {
         val app = ctx.applicationContext
-        synchronized(pending) { if (!pending.add(space)) return }
+        synchronized(pending) {
+            val waiting = pending[space]
+            pending[space] = look && waiting != false
+            if (waiting != null) return
+        }
         try { handler.postDelayed({
-            synchronized(pending) { pending.remove(space) }
+            val onlyLook = synchronized(pending) { pending.remove(space) } == true
+            if (onlyLook && !com.motioncam.MotionCamApp.inUse) return@postDelayed
             if (!online(app)) return@postDelayed
             try {
                 val r = syncNow(app, space)
@@ -326,6 +335,11 @@ object MarkSync {
 
     /** All of this phone's backup destinations. */
     fun scheduleLocal(ctx: Context) { for (s in localSpaces(ctx)) schedule(ctx, s) }
+
+    /** The same, only to look (the Clips tab opened): not again for a folder read in the last [maxAgeMs]. */
+    fun lookLocal(ctx: Context, maxAgeMs: Long) {
+        for (s in localSpaces(ctx)) if (System.currentTimeMillis() - (cached(s)?.at ?: 0L) > maxAgeMs) schedule(ctx, s, look = true)
+    }
 
     private fun online(ctx: Context): Boolean {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)

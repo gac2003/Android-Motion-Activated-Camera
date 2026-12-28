@@ -32,12 +32,17 @@ class MotionCamApp : Application() {
 
         private fun unlock(l: PowerManager.WakeLock?) { try { if (l?.isHeld == true) l.release() } catch (_: Exception) {} }
 
+        /** Somebody is using MotionCam (a screen is open), or this phone is a camera at work: reading folders is worth it. */
+        val inUse: Boolean get() = foreground || CameraService.instance != null
+
         /** Switching to another app for a moment keeps the connection this long. */
         private const val SWITCH_MS = 5_000L
         /** The screen went off: only long enough for what was just sent (a setting, "stopped watching") to get out. */
         private const val SCREEN_OFF_MS = 1_500L
     }
     private var started = 0
+    /** A screen was opened since MotionCam started (not only a push or a job). */
+    private var opened = false
     private val ui = Handler(Looper.getMainLooper())
     private var lastTrimLog = 0L
 
@@ -85,8 +90,9 @@ class MotionCamApp : Application() {
         // worth logging on a camera phone (an unexpected restart matters there); a viewer phone starts often (each push)
         if (Health.wanted(this) || Prefs(this).liveCamera) Health.log(this, "MotionCam started" + if (Health.wanted(this)) " (monitoring was on)" else "")
         else Diagnostics.count("app process started")
-        try { com.motioncam.live.Push.init(this) } catch (_: Exception) {}   // push alerts (own build with a push key)
-        try { com.motioncam.live.AlertCheckJob.schedule(this) } catch (_: Exception) {}   // 15-minute alert check
+        // push alerts (own build with a push key). Only what receiving one needs: on a phone short of memory a push often
+        // has to start MotionCam first; signing in, the push address and the 15-minute check wait until it is really used
+        try { com.motioncam.live.Push.init(this) } catch (_: Exception) {}
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) {
                 started++
@@ -95,6 +101,7 @@ class MotionCamApp : Application() {
                 unlock(leaving); leaving = null
                 if (started == 1) {
                     BatteryLog.back(this@MotionCamApp)
+                    if (!opened) { opened = true; try { com.motioncam.live.AlertCheckJob.schedule(a) } catch (_: Exception) {} }   // 15-minute alert check
                     Live.viewerActive = true
                     try { Live.refresh(this@MotionCamApp) } catch (_: Exception) {}
                     if (Prefs(a).liveOn && Prefs(a).liveStay) LiveService.start(a)

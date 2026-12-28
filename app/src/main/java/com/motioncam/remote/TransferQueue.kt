@@ -304,7 +304,7 @@ object TransferQueue {
                     b.kept = d.protectedKept
                     if (d.failed > 0) b.note = "Couldn't delete ${d.failed} from ${src.name}: ${d.lastError}"
                 } catch (ex: Exception) { b.note = "Couldn't delete from ${src.name}: ${ex.message}" }
-                try { RemoteRepo.refresh(ctx, dst) } catch (_: Exception) {}
+                try { RemoteRepo.refresh(ctx, dst, fresh = true) } catch (_: Exception) {}
                 com.motioncam.live.Live.nudge(ctx, dst.kind, dst.folderId, "clips")
                 TagStore.syncAsync(ctx, dst)
             }

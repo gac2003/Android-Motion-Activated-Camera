@@ -65,8 +65,28 @@ object RemoteRepo {
         } catch (e: Exception) { emptyList() }
     }
 
-    /** Lists the folder again (network; call off the main thread). Throws [CloudException]. */
-    fun refresh(ctx: Context, src: RemoteSource): List<Clip> {
+    private val listing = ConcurrentHashMap<String, java.util.concurrent.FutureTask<List<Clip>>>()
+
+    /**
+     * Lists the folder again (network; call off the main thread). Throws [CloudException]. Asked for while the same folder
+     * is being listed already (opening a clip from its alert: MotionCam connects and looks for the clip at once), both get
+     * that one listing; [fresh]: something was just changed there, so one that began earlier won't do.
+     */
+    fun refresh(ctx: Context, src: RemoteSource, fresh: Boolean = false): List<Clip> {
+        val mine = java.util.concurrent.FutureTask { list(ctx, src) }
+        while (true) {
+            val running = listing.putIfAbsent(src.id, mine) ?: break
+            val got = try { running.get() } catch (e: java.util.concurrent.ExecutionException) { if (fresh) null else throw (e.cause ?: e) }
+            if (fresh) { listing.remove(src.id, running); continue }
+            src.lastRefresh = System.currentTimeMillis()
+            src.clipCount = got!!.size
+            return got
+        }
+        try { mine.run() } finally { listing.remove(src.id, mine) }
+        return try { mine.get() } catch (e: java.util.concurrent.ExecutionException) { throw (e.cause ?: e) }
+    }
+
+    private fun list(ctx: Context, src: RemoteSource): List<Clip> {
         val (clipFiles, thumbFiles) = RemoteSources.reader(ctx, src).use { r ->
             val all = r.list(src.folderId)
             val tf = try {
@@ -381,7 +401,7 @@ object RemoteRepo {
         progress(clips.size, clips.size)
         com.motioncam.TagStore.forget(ctx, src.id, untagged)
         lists.remove(src.id)
-        try { refresh(ctx, src) } catch (_: Exception) {}
+        try { refresh(ctx, src, fresh = true) } catch (_: Exception) {}
         SharedSync.schedule(ctx, src.id, 0)
         com.motioncam.live.Live.nudge(ctx, src.kind, src.folderId, "clips")
         return res

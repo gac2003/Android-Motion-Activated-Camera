@@ -90,6 +90,10 @@ object TagStore {
         outboxFile(ctx, src).takeIf { it.exists() }?.readText()?.let { JSONArray(it) } ?: JSONArray()
     } catch (_: Exception) { JSONArray() }
 
+    /** Tags changed here that the folder doesn't have yet. */
+    @Synchronized
+    fun unsent(ctx: Context, src: String): Boolean = outbox(ctx, src).length() > 0
+
     // ------------------------------------------------------------------ reading
 
     /** A clip's tags ([scope] null = this phone's clips, else the remote folder id). */
@@ -161,6 +165,7 @@ object TagStore {
             }
             saveRemote(ctx, src.id)
         }
+        lastSync[src.id] = System.currentTimeMillis()
         changed(src.id)
         if (sent > 0) com.motioncam.live.Live.nudge(ctx, src.kind, src.folderId, "tags")
     }
@@ -175,7 +180,7 @@ object TagStore {
         if (maxAgeMs > 0 && System.currentTimeMillis() - (lastSync[src.id] ?: 0) < maxAgeMs) return
         if (!syncing.add(src.id)) return
         Thread {
-            try { sync(app, src); lastSync[src.id] = System.currentTimeMillis() } catch (_: Exception) {} finally { syncing.remove(src.id) }
+            try { sync(app, src) } catch (_: Exception) {} finally { syncing.remove(src.id) }
         }.start()
     }
 

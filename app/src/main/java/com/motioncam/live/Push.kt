@@ -54,17 +54,27 @@ object Push {
                     .setApiKey(LiveConfig.API_KEY).setApplicationId(LiveConfig.APP_ID).setProjectId(LiveConfig.PROJECT_ID)
                     .setDatabaseUrl(LiveConfig.DB_URL).setGcmSenderId(senderId!!).build())
             }
-        } catch (_: Exception) { return }
-        if (!LiveNet.ready(ctx)) return
+        } catch (_: Exception) {}
+    }
+
+    private var registered = false
+
+    /** This phone's push address, once it takes part in a network (asked for once per start; a new one is also announced to us). */
+    @Synchronized
+    fun register(ctx: Context) {
+        if (registered || !canReceive || !LiveNet.ready(ctx)) return
+        registered = true
+        val app = ctx.applicationContext
         try {
             FirebaseMessaging.getInstance().token
-                .addOnSuccessListener { t -> if (!t.isNullOrEmpty()) saveToken(ctx, t) }
-        } catch (_: Exception) {}
+                .addOnSuccessListener { t -> if (!t.isNullOrEmpty()) saveToken(app, t) }
+                .addOnFailureListener { registered = false }   // no internet yet: next time
+        } catch (_: Exception) { registered = false }
     }
 
     /** A new push address: kept, and published for the cameras. */
     fun saveToken(ctx: Context, t: String) {
-        if (token(ctx) == t) { publish(ctx); return }
+        if (token(ctx) == t) return   // the cameras have it: it is written on every connection
         sp(ctx).edit().putString("token", t).apply()
         if (Live.connected()) publish(ctx) else publishBriefly(ctx)
         AlertCheckJob.schedule(ctx)

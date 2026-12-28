@@ -91,9 +91,14 @@ object Live {
         try { db?.goOnline() } catch (_: Exception) {}
         com.motioncam.BatteryLog.connected(true)
         val root = LiveNet.root(app)
-        if (!announce(app)) return
-        presenceFor = root
-        Push.publish(app)
+        // most screens come by here when they open: this phone only says it's here again when something about it changed
+        // (each time, every phone in the network reads the whole phone list, cameras included)
+        if (presenceFor != root || announced != deviceInfo(app).toString()) {
+            if (!announce(app)) return
+            presenceFor = root
+            Push.publish(app)
+        }
+        Push.register(app)
         startListening(app)
         if (viewing()) watchKnown(app) else unwatchCameras(app)
     }
@@ -159,10 +164,15 @@ object Live {
      */
     private fun announce(app: Context): Boolean {
         val me = ref(app, "devices/${Device.id(app)}") ?: return false
+        val info = deviceInfo(app).toString()
         me.onDisconnect().updateChildren(mapOf("online" to false, "seen" to ServerValue.TIMESTAMP))
-        me.updateChildren(mapOf("online" to true, "seen" to ServerValue.TIMESTAMP, "d" to LiveNet.seal(app, deviceInfo(app).toString())))
+        me.updateChildren(mapOf("online" to true, "seen" to ServerValue.TIMESTAMP, "d" to LiveNet.seal(app, info)))
+        announced = info
         return true
     }
+
+    /** What the other phones were last told about this one. */
+    @Volatile private var announced: String? = null
 
     private var connListener: ValueEventListener? = null
     @Volatile private var wasConnected = false
@@ -211,8 +221,10 @@ object Live {
         if (presenceFor == null) return
         val now = System.currentTimeMillis()
         if (!force && now - lastDevicePublish < 60_000L) return
+        val info = deviceInfo(ctx).toString()
+        if (info == announced) return
         lastDevicePublish = now
-        try { ref(ctx, "devices/${Device.id(ctx)}")?.updateChildren(mapOf("d" to LiveNet.seal(ctx, deviceInfo(ctx).toString()), "seen" to ServerValue.TIMESTAMP)) } catch (_: Exception) {}
+        try { ref(ctx, "devices/${Device.id(ctx)}")?.updateChildren(mapOf("d" to LiveNet.seal(ctx, info), "seen" to ServerValue.TIMESTAMP)); announced = info } catch (_: Exception) {}
     }
 
     /**
@@ -518,9 +530,9 @@ object Live {
             if (!com.motioncam.cloud.CloudSync.hasOwn(ctx, k)) continue
             // clips deleted from the cloud on another phone: forget them as "backed up" so they can be uploaded again
             if (what == "clips") refreshSoon(ctx, "c:" + k.key) {
-                com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.backupKey(k))
+                com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.backupKey(k), look = true)
                 com.motioncam.cloud.CloudSync.reconcile(ctx, k)
-            } else com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.backupKey(k))
+            } else com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.backupKey(k), look = true)
         }
     }
 }

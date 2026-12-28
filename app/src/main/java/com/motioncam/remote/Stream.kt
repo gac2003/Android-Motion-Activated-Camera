@@ -295,10 +295,20 @@ object StreamCache {
     }
 
     /** Size of all downloaded remote clips. */
-    fun cacheBytes(ctx: Context): Long =
-        File(ctx.cacheDir, "remote").walkTopDown().filter { it.isFile && it.parentFile?.name == "clips" }.sumOf { it.length() }
+    fun cacheBytes(ctx: Context): Long {
+        // Settings shows it and asks every 2 s: counted again at most every 20 s
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - sizeAt > 20_000L || sizeAt == 0L) {
+            size = File(ctx.cacheDir, "remote").walkTopDown().filter { it.isFile && it.parentFile?.name == "clips" }.sumOf { it.length() }
+            sizeAt = now
+        }
+        return size
+    }
+    private var size = 0L
+    private var sizeAt = 0L
 
     fun clearAll(ctx: Context) {
+        sizeAt = 0L
         File(ctx.cacheDir, "remote").listFiles()?.forEach { src ->
             File(src, "clips").listFiles()?.forEach { f ->
                 synchronized(active) {

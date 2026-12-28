@@ -266,7 +266,9 @@ object SharedSync {
         try {
             handler.postDelayed({
                 synchronized(pending) { pending.remove(id) }
-                try { syncNow(app, id) } catch (_: Exception) {}
+                // left meanwhile, and nothing of ours to send: read again when MotionCam is next open
+                val send = state(app, id).let { s -> synchronized(this) { s.outbox.any { !it.held } } } || com.motioncam.TagStore.unsent(app, id)
+                if (send || com.motioncam.MotionCamApp.inUse) try { syncNow(app, id) } catch (_: Exception) {}
             }, delayMs)
         } catch (_: Throwable) { synchronized(pending) { pending.remove(id) } }
     }
@@ -302,7 +304,7 @@ object SharedSync {
         } catch (e: Exception) {
             synchronized(this) { state(ctx, id).lastError = e.message ?: e.javaClass.simpleName; save(ctx, id) }
         }
-        com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.remoteKey(id))
+        com.motioncam.cloud.MarkSync.schedule(ctx, com.motioncam.cloud.MarkSync.remoteKey(id), look = true)
         try { com.motioncam.TagStore.sync(ctx, src) } catch (_: Exception) {}   // the folder's tags ride along
         for (l in listeners) try { l(id) } catch (_: Exception) {}
         com.motioncam.live.Live.publishDevice(ctx)   // other phones see this phone's unsent changes / conflicts

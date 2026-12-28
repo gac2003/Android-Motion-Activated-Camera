@@ -342,6 +342,10 @@ open class ClipsActivity : Activity() {
         })
     }
 
+    @Volatile private var onScreen = false
+    override fun onStart() { super.onStart(); onScreen = true }
+    override fun onStop() { onScreen = false; super.onStop() }
+
     override fun onResume() {
         super.onResume()
         timeFmt = Fmt.time(prefs)
@@ -351,11 +355,13 @@ open class ClipsActivity : Activity() {
         com.motioncam.cloud.MarkSync.onSynced = { _ -> runOnUiThread { adapter.notifyDataSetChanged(); if (remote == null) reload() } }
         remote?.let { com.motioncam.remote.SharedSync.listeners += sharedSynced }
         TagStore.listeners += tagsChanged
-        remote?.let { TagStore.syncAsync(this, it, maxAgeMs = 2 * 60_000L) }
-        if (remote == null) com.motioncam.cloud.MarkSync.scheduleLocal(this)
-        // remote folder: check for new clips now (if the list is a few minutes old) and every 5 minutes
-        if (remote != null) {
-            ui.postDelayed(autoRefresh, if (System.currentTimeMillis() - (remote?.lastRefresh ?: 0) > 2 * 60_000L) 0 else 5 * 60_000L)
+        if (remote == null) com.motioncam.cloud.MarkSync.lookLocal(this, 2 * 60_000L)
+        // remote folder: check for new clips now (if the list is a few minutes old) and every 5 minutes; a listing reads the
+        // folder's collections, tags and marks too
+        remote?.let {
+            val due = System.currentTimeMillis() - it.lastRefresh > 2 * 60_000L
+            if (!due) TagStore.syncAsync(this, it, maxAgeMs = 2 * 60_000L)
+            ui.postDelayed(autoRefresh, if (due) 0 else 5 * 60_000L)
         }
     }
 
@@ -522,7 +528,7 @@ open class ClipsActivity : Activity() {
                 refreshing = false
                 swipe?.isRefreshing = false
                 if (isFinishing) return@runOnUiThread
-                result.onSuccess { lastError = null; showRemote(it); TagStore.syncAsync(this, src) }
+                result.onSuccess { lastError = null; showRemote(it) }
                 result.onFailure { e ->
                     lastError = e.message ?: e.javaClass.simpleName
                     showRemote(clips.takeIf { collectionId == null } ?: RemoteRepo.cached(this, src))
@@ -904,7 +910,7 @@ open class ClipsActivity : Activity() {
         val ph = placeholders.get(c.id)
         if (ph != null) iv.setImageBitmap(ph) else iv.setImageDrawable(null)
         pool.execute {
-            if (iv.tag != c.id) return@execute                      // scrolled away: skip
+            if (iv.tag != c.id || !onScreen) return@execute         // scrolled away, or left (asked for again on return): skip
             if (ClipThumbs.isReady(this, c)) {
                 val b = ClipThumbs.cached(this, c)
                 if (b != null) { thumbs.put(c.id, b); runOnUiThread { if (iv.tag == c.id) iv.setImageBitmap(b) }; return@execute }
@@ -914,7 +920,7 @@ open class ClipsActivity : Activity() {
                 if (q != null) { placeholders.put(c.id, q); runOnUiThread { if (iv.tag == c.id && thumbs.get(c.id) == null) iv.setImageBitmap(q) } }
             }
             bestPool.execute {
-                if (iv.tag != c.id && placeholders.get(c.id) != null) return@execute   // not on screen any more
+                if (!onScreen || iv.tag != c.id && placeholders.get(c.id) != null) return@execute   // not on screen any more
                 val b = ClipThumbs.load(this, c) ?: return@execute
                 thumbs.put(c.id, b)
                 placeholders.remove(c.id)

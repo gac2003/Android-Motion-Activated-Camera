@@ -30,7 +30,7 @@ import java.net.URL
  * Rate limits (per camera), so a busy scene can't flood your phones or the free quota: motion and clips at most every
  * 5 s each (the camera counts motion with gaps under 5 s as one) (a clip right after its motion alert always goes, to attach it), other kinds at most every 10 min each,
  * and never more than 240 pushes an hour. Newer pushes of a kind replace older undelivered ones (collapse key), and
- * motion pushes expire after an hour.
+ * motion pushes expire after an hour; silent repeats don't wake the phone, so they wait for it: all of them, up to 12 h.
  */
 object Push {
     private val main = Handler(Looper.getMainLooper())
@@ -293,7 +293,7 @@ object Push {
         val ring: Boolean = false,
         /** A silent alert of its own for a motion that wasn't announced: motion, clip and picture in one push. */
         val repeat: Boolean = false,
-        /** It may wait for hours (quiet hours): kept, and every one of them delivered. */
+        /** It may wait for hours (silent repeats, quiet hours): kept, and every one of them delivered. */
         val keep: Boolean = false)
 
     /**
@@ -301,9 +301,9 @@ object Push {
      * off, kind off, muted, quiet hours without alerts, or within its "at most one alert every…") isn't woken for nothing.
      *
      * Motion: the first alert goes at once and rings, and its clip follows to add the picture. For the next "ring"
-     * minutes further motion only goes out when its clip is saved, as one silent alert with everything in it: half the
-     * wake-ups, for alerts nobody has to jump up for. Quiet hours with silent alerts: always like that, and without
-     * waking the phone.
+     * minutes further motion only goes out when its clip is saved, as one silent alert with everything in it, and without
+     * waking the phone: it is there when the phone is next used (at once if it is awake). Nobody has to jump up for it.
+     * Quiet hours with silent alerts: always like that.
      */
     @Synchronized
     internal fun wants(a: JSONObject?, tok: String, me: String, type: String, now: Long, mt: Long): Send? {
@@ -332,7 +332,7 @@ object Push {
                 // (a clip that doesn't say which: the one waiting longest)
                 val w = waiting[tok]?.let { l -> l.firstOrNull { mt == 0L || Math.abs(it.mt - mt) < 1_000 }?.also { m -> l.removeAll { it.mt <= m.mt } } }
                 when {
-                    w?.repeat == true -> Send(high, repeat = true, keep = quiet)
+                    w?.repeat == true -> Send(high = false, repeat = true, keep = true)
                     // high priority whenever it changes what's shown: a normal one waits while the phone sleeps (often until
                     // it's unlocked), so the motion alert's picture never came while the screen was off
                     w != null -> Send(high && (wantClip || a.optBoolean("pic", true)), keep = quiet)
@@ -447,4 +447,6 @@ object Push {
 class PushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) { Push.saveToken(applicationContext, token) }
     override fun onMessageReceived(message: RemoteMessage) { Push.received(applicationContext, message.data) }
+    /** Over 100 alerts were waiting while this phone slept or was off: Google then drops all of them. */
+    override fun onDeletedMessages() { com.motioncam.Diagnostics.count("waiting alerts dropped by Google"); Alerts.dropped(applicationContext) }
 }

@@ -130,7 +130,7 @@ class AlertSettingsActivity : Activity() {
             val cur = steps.indices.minByOrNull { Math.abs(steps[it] - p.alertRingMin) } ?: 0
             f.slider("After one rings, repeats are silent for", 0, steps.size - 1, cur, { i -> steps[i].let { if (it == 0) "off: each rings" else if (it < 60) "$it min" else "${it / 60} h" } }) { p.alertRingMin = steps[it] }
             f.note("The first alert comes at once. More motion on that camera within this time arrives silently, once its clip is saved, " +
-                "with the picture already in it. That wakes this phone once for each, not twice, so it saves battery.")
+                "with the picture already in it. It doesn't wake this phone, which saves battery: if the phone is asleep, it's there when you next use it.")
         }
         f.toggle("New clip saved (silent)", p.alertClip) { p.alertClip = it }
         f.toggle("Show a picture of the clip", p.alertPicture) { p.alertPicture = it }

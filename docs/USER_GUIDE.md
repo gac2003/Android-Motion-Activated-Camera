@@ -168,8 +168,8 @@ be a camera needs a **PIN**.
   other phones instantly with MotionCam closed, no *Stay connected* or 15-minute check needed.
 * **Repeats are silent**: the first motion alert comes at once and rings. For the next 15 minutes (Alerts → *After one
   rings, repeats are silent for*; *off* makes each one ring) more motion on that camera arrives as one silent alert each,
-  once its clip is saved, with the picture in it. During quiet hours, silent alerts don't wake the phone: they are there
-  when you pick it up.
+  once its clip is saved, with the picture in it. Silent alerts (repeats, and everything during quiet hours) don't wake
+  the phone, which saves battery: if it is asleep, they are there when you next use it, the 5 latest of each camera.
 * **Clip pictures**: once a clip is saved, its alert and its row in Activity show a small picture of it (the camera
   keeps a week of them); Alerts → *Show a picture of the clip* turns them off in notifications. A camera's Home card shows its latest clip, not the last live view or screenshot.
 * **Remote start** (on by default on camera phones, Settings → Your phones; needs its PIN, *Display over other apps*

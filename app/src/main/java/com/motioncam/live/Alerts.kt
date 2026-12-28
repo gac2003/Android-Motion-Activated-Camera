@@ -103,13 +103,20 @@ object Alerts {
         else -> nid(cam, kind)
     }
 
-    /** Before a new [kind] alert: this camera's older ones beyond [KEEP_PER_CAM] - 1 are removed (oldest first). */
-    private fun trim(ctx: Context, cam: String, kind: String, newId: Int) {
+    /**
+     * Before a new [kind] alert about something at [at]: this camera's older ones beyond [KEEP_PER_CAM] - 1 are removed
+     * (oldest first, by when it happened: a silent repeat may arrive hours later). False: that many newer ones are shown
+     * already, so this one isn't worth showing.
+     */
+    private fun trim(ctx: Context, cam: String, kind: String, newId: Int, at: Long): Boolean {
         try {
             val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm.activeNotifications.filter { it.id != newId && it.notification?.extras?.let { x -> x.getString(X_CAM) == cam && x.getString(X_KIND) == kind } == true }
-                .sortedByDescending { it.postTime }.drop(KEEP_PER_CAM - 1).forEach { nm.cancel(it.id) }
+            val others = nm.activeNotifications.filter { it.id != newId && it.notification?.extras?.let { x -> x.getString(X_CAM) == cam && x.getString(X_KIND) == kind } == true }
+                .sortedByDescending { it.notification.`when` }
+            if (others.size >= KEEP_PER_CAM && others[KEEP_PER_CAM - 1].notification.`when` > at) return false
+            others.drop(KEEP_PER_CAM - 1).forEach { nm.cancel(it.id) }
         } catch (_: Exception) {}
+        return true
     }
 
     /** All of a camera's alerts (muting it). */
@@ -123,20 +130,20 @@ object Alerts {
 
     private fun post(ctx: Context, cam: String, kind: String, channel: String, title: String, text: String, silent: Boolean, update: Boolean = false,
                      clip: JSONObject? = null, at: Long = System.currentTimeMillis(), picture: android.graphics.Bitmap? = null,
-                     st: MotionState? = null, id: Int? = null) {
+                     st: MotionState? = null, id: Int? = null, late: Boolean = false) {
         // where it shows (Settings › Alerts): "inside MotionCam only" or, by default, a card while MotionCam is on screen
         // instead of a notification; "always" also notifies while it's open, with or without the card
         val p0 = Prefs(ctx)
         val open = AlertInbox.front?.get() != null
         if (p0.alertsInApp || (open && !p0.alertsAlways)) {
-            if (!update) AlertInbox.banner(cam, title, text)
+            if (!update && !late) AlertInbox.banner(cam, title, text)
             return
         }
-        if (open && !p0.alertsNoCard && !update) AlertInbox.banner(cam, title, text)
+        if (open && !p0.alertsNoCard && !update && !late) AlertInbox.banner(cam, title, text)
         try {
             channels(ctx)
             val nidHere = id ?: alertId(cam, kind, clip, st)
-            if (!update && (kind == "motion" || kind == "clip")) trim(ctx, cam, kind, nidHere)
+            if (!update && (kind == "motion" || kind == "clip") && !trim(ctx, cam, kind, nidHere, at)) return
             // tapping opens the clip when the alert is about one (motion once its clip is saved, new clip), else the camera
             // (each kept alert its own clip: its own request code)
             val open = if (clip != null) PendingIntent.getActivity(ctx, nid(cam, "clip_${kind}_$nidHere"),
@@ -294,9 +301,14 @@ object Alerts {
                 val began = (d.optLong("mt").takeIf { it > 0 } ?: (t - d.optLong("dur"))) - Live.serverOffset
                 // a repeat is an alert of its own, unless the live connection already showed its motion
                 val own = repeat && ref != null && p.alertMotion && last?.let { it.clip == null && Math.abs(it.since - began) < 60_000L } != true
-                if (own) last = MotionState(lastAlert = System.currentTimeMillis(), count = 1, since = began).also { motion[cam] = it }
+                // (one that waited while the phone slept may be older than the latest alert, which stays the latest: its own
+                // clip and picture may still be coming)
+                if (own) last = MotionState(lastAlert = began, count = 1, since = began).also { if ((last?.since ?: 0L) <= began) motion[cam] = it }
                 val st = last
-                val toMotion = ref != null && p.alertMotion && st != null && System.currentTimeMillis() - st.lastAlert < maxOf(p.alertMotionGapSec * 1000L, 10 * 60_000L)
+                val toMotion = own || ref != null && p.alertMotion && st != null && System.currentTimeMillis() - st.lastAlert < maxOf(p.alertMotionGapSec * 1000L, 10 * 60_000L)
+                // it waited while the phone slept: no card over a screen that is open by now (it is in Activity)
+                val saved = t - Live.serverOffset
+                val late = repeat && System.currentTimeMillis() - saved > 60_000L
                 if (!toMotion && !p.alertClip) return false
                 val app = ctx.applicationContext
                 // the clip's picture (fetched in the background, a few KB; waits for one still on its way), then the alerts
@@ -312,10 +324,11 @@ object Alerts {
                             if (toMotion && st != null) {
                                 st.clip = ref; if (pic != null) st.pic = pic
                                 gate(app, cam, false)?.let { post(app, cam, "motion", CH_MOTION, "Motion · $name", motionText(p, st), silent = true, update = !own, clip = ref,
-                                    at = if (own) began else System.currentTimeMillis(), picture = pic, st = st) }
+                                    at = if (own) began else System.currentTimeMillis(), picture = pic, st = st, late = late) }
                             }
                             if (p.alertClip) gate(app, cam, false)?.let { s -> post(app, cam, "clip", CH_CLIP, "New clip · $name",
-                                d.optString("text") + if (ref != null) " — tap to watch" else "", s, clip = ref, picture = pic) }
+                                d.optString("text") + if (ref != null) " — tap to watch" else "", s, clip = ref, picture = pic,
+                                at = if (late) saved else System.currentTimeMillis(), late = late) }
                             // no picture because the phone couldn't reach the database in time (slow network, locked): once
                             // more later. Reached but no picture (a camera that doesn't make them): nothing to retry.
                             if (pic == null && !reached.get() && p.alertPicture && ref != null && (toMotion || p.alertClip))
@@ -355,6 +368,21 @@ object Alerts {
             }
         }
         return false
+    }
+
+    /** More alerts were waiting for this phone than Google keeps, so none of them came: says so once, silently. */
+    fun dropped(ctx: Context) {
+        val p = Prefs(ctx)
+        if (!p.alertsOn || p.alertsInApp || AlertInbox.front?.get() != null || (inQuietHours(p) && p.quietMode != 0)) return
+        try {
+            channels(ctx)
+            val open = PendingIntent.getActivity(ctx, nid("", "dropped"),
+                Intent(ctx, com.motioncam.ActivityTabActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), PendingIntent.FLAG_IMMUTABLE)
+            ctx.getSystemService(NotificationManager::class.java).notify(nid("", "dropped"), Notification.Builder(ctx, CH_QUIET)
+                .setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("A lot happened while this phone slept")
+                .setContentText("Too many alerts to show here. Tap to see everything in Activity")
+                .setContentIntent(open).setAutoCancel(true).build())
+        } catch (_: Exception) {}
     }
 
     /**
